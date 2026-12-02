@@ -24,6 +24,7 @@
  wire-edge-coating
  wire-edge-material wire-edge-conductivity
  wire-edge-maximum-segment-length
+ wire-edge-path-marks call-with-wire-path-mark
  wire-edge-feed? wire-edge-feed-location wire-edge-feed-name
  wire-edge-feed-amplitude wire-edge-feed-phase
  (struct-out antenna-model)
@@ -132,6 +133,21 @@
 ;; not change.
 (define edge-maximum-segment-lengths (make-weak-hasheq))
 
+;; Wire-path marks are declarative analysis metadata.  Keep them out of the
+;; historical transparent wire-edge representation for compatibility with
+;; existing constructors, patterns, and exported model data.
+(define edge-path-marks (make-weak-hasheq))
+
+(define (wire-edge-path-marks edge)
+  (unless (wire-edge? edge)
+    (raise-argument-error 'wire-edge-path-marks "wire-edge?" edge))
+  (hash-ref edge-path-marks edge '()))
+
+(define (set-wire-edge-path-marks! edge marks)
+  (if (null? marks)
+      (hash-remove! edge-path-marks edge)
+      (hash-set! edge-path-marks edge marks)))
+
 (define (wire-edge-material edge)
   (unless (wire-edge? edge)
     (raise-argument-error 'wire-edge-material "wire-edge?" edge))
@@ -201,12 +217,29 @@
 (define pending-feed-location (make-parameter #f))
 (define current-wire-coating-state (make-parameter #f))
 (define current-wire-material-state (make-parameter pec))
+(define current-wire-path-marks (make-parameter '()))
 (define current-coordinate-warp (make-parameter #f))
 (define current-reflection-context (make-parameter #f))
 (define current-radial-iterations (make-parameter '()))
 (define current-turtle-event-handler (make-parameter #f))
 (define model-reset-hooks '())
 (define wire-clear-hooks '())
+
+(define (wire-path-mark-name value)
+  (unless (or (symbol? value)
+              (and (string? value) (not (string=? value ""))))
+    (raise-argument-error
+     'mark-wire-path "(or/c symbol? non-empty-string?)" value))
+  value)
+
+(define (call-with-wire-path-mark name thunk)
+  (wire-path-mark-name name)
+  (unless (and (procedure? thunk) (procedure-arity-includes? thunk 0))
+    (raise-argument-error
+     'mark-wire-path "(procedure-arity-includes/c 0)" thunk))
+  (parameterize ([current-wire-path-marks
+                  (cons name (remove name (current-wire-path-marks) equal?))])
+    (thunk)))
 
 (define (register-model-reset-hook! hook)
   (unless (and (procedure? hook) (procedure-arity-includes? hook 0))
@@ -1215,6 +1248,7 @@
      (set-wire-edge-coating! new-edge coating)
      (set-wire-edge-maximum-segment-length!
       new-edge (current-edge-maximum-segment-length))
+     (set-wire-edge-path-marks! new-edge (current-wire-path-marks))
      (set-antenna-model-edges! m (append edges (list new-edge)))
      (when (pending-feed-location) (pending-feed-location #f))])
   (values (vertex-point start) (vertex-point end)))
@@ -1229,7 +1263,7 @@
                 (eq? (wire-edge-end edge) start)))))
 
 (define (append-reflected-edge!
-         start-point end-point diameter material coating max-length)
+         start-point end-point diameter material coating max-length path-marks)
   (define m (current-antenna-model))
   (define start (intern-vertex! start-point))
   (define end
@@ -1246,6 +1280,7 @@
     (set-wire-edge-material! reflected-edge material)
     (set-wire-edge-coating! reflected-edge coating)
     (set-wire-edge-maximum-segment-length! reflected-edge max-length)
+    (set-wire-edge-path-marks! reflected-edge path-marks)
     (set-antenna-model-edges! m (append edges (list reflected-edge))))
   (void))
 
@@ -1299,7 +1334,8 @@
      (wire-edge-diameter edge)
      (wire-edge-material edge)
      (wire-edge-coating edge)
-     (wire-edge-maximum-segment-length edge)))
+     (wire-edge-maximum-segment-length edge)
+     (wire-edge-path-marks edge)))
   (apply values results))
 
 (define (perform-movement destination)

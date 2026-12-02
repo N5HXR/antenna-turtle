@@ -16,6 +16,7 @@
  (all-from-out "mesh-constraint.rkt")
 
  (struct-out solid-body)
+ (struct-out solid-surface-mark)
  (struct-out planar-sheet)
  (struct-out lumped-port)
  (struct-out lumped-component)
@@ -61,8 +62,10 @@
 ;; caller retains ownership of the source solid passed to add-body.
 (struct solid-body
   (name material solid priority coordinates placement-transform metal-thickness
-        form material-source)
+        form material-source [surface-marks #:auto #:mutable])
+  #:auto-value '()
   #:transparent)
+(struct solid-surface-mark (name solid) #:transparent)
 (struct planar-sheet
   (name material points normal priority placement-transform mesh-edges thickness
         polygons boundaries trace-width)
@@ -181,7 +184,8 @@
                   #:anchor [anchor 'origin]
                   #:metal-thickness [metal-thickness #f]
                   #:form [form 'solid]
-                  #:material-source [material-source 'explicit-or-context])
+                  #:material-source [material-source 'explicit-or-context]
+                  #:surface-marks [surface-marks '()])
   (define effective-name (effective-feature-name 'add-body name 'body))
   (validate-material 'add-body material)
   (unless (memq form '(solid surface))
@@ -214,6 +218,9 @@
   (when (m:solid-closed? geometry)
     (raise-arguments-error 'add-body "source solid has been closed"
                            "geometry" geometry))
+  (unless (and (list? surface-marks)
+               (andmap solid-surface-mark? surface-marks))
+    (raise-argument-error 'add-body "(listof solid-surface-mark?)" surface-marks))
   (define placement
     (scale-transform (scene-transform 'add-body coordinates)
                      (current-geometry-scale)))
@@ -227,12 +234,18 @@
                          (* coefficient coordinate)))))))
   ;; transform always returns a distinct native handle, including identity.
   (define owned-solid (m:transform geometry effective-placement))
+  (define owned-surface-marks
+    (for/list ([mark (in-list surface-marks)])
+      (solid-surface-mark
+       (solid-surface-mark-name mark)
+       (m:transform (solid-surface-mark-solid mark) effective-placement))))
   (define body
     (solid-body effective-name material owned-solid effective-priority
                 coordinates effective-placement
                 (and metal-thickness
                      (* (current-geometry-scale) metal-thickness))
                 form material-source))
+  (set-solid-body-surface-marks! body owned-surface-marks)
   (define scene (current-solid-scene))
   (set-solid-scene-bodies!
    scene (append (solid-scene-bodies scene) (list body)))
@@ -678,7 +691,10 @@
 (define (clear-bodies)
   (for ([body (in-list (solid-scene-bodies (current-solid-scene)))])
     (define solid (solid-body-solid body))
-    (unless (m:solid-closed? solid) (m:solid-close! solid)))
+    (unless (m:solid-closed? solid) (m:solid-close! solid))
+    (for ([mark (in-list (solid-body-surface-marks body))])
+      (define marked-solid (solid-surface-mark-solid mark))
+      (unless (m:solid-closed? marked-solid) (m:solid-close! marked-solid))))
   ;; Ports and sheets are subordinate to the physical bodies they touch.
   (current-solid-scene (solid-scene '() '() '() '() '()))
   (clear-model-cuboids)

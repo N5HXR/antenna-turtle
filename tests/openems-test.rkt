@@ -524,7 +524,8 @@
   (with-scale millimeters
     (with-body name cavity form surface
       (difference
-        (cuboid size '(40 30 20))
+        (mark-surface exterior
+          (cuboid size '(40 30 20)))
         (cuboid size '(36 26 16))))
     ;; Cross one wall so ordinary port validation sees conductive geometry.
     (move forward 19)
@@ -565,6 +566,12 @@
    (file-exists?
     (build-path (openems-artifacts-directory artifacts) "body-1.stl")))
   (check-true (positive? (hash-ref body-description 'surface_facet_count)))
+  (define surface-marks (hash-ref body-description 'surface_marks))
+  (check-equal? (length surface-marks) 1)
+  (check-equal? (hash-ref (first surface-marks) 'name) "exterior")
+  ;; A cuboid's marked outer boundary is six rectangles / twelve triangles;
+  ;; the cavity's unmarked inner boundary is excluded.
+  (check-equal? (length (hash-ref (first surface-marks) 'facets)) 12)
   (define capture-description (hash-ref manifest 'field_capture))
   (define surface-dumps (hash-ref capture-description 'dumps))
   (check-equal? (length surface-dumps) 2)
@@ -573,7 +580,12 @@
     (check-equal? (hash-ref reconstruction 'method) "yee-shell")
     (check-equal? (hash-ref reconstruction 'geometry_index) 1)
     (check-true (hash-ref reconstruction 'two_sided))
-    (check-true (positive? (hash-ref reconstruction 'sample_offset_m))))
+    (check-equal? (hash-ref reconstruction 'sampling) "adjacent-yee-interval")
+    (define offset (hash-ref reconstruction 'sample_offset_m))
+    (check-true (positive? offset))
+    ;; The hollow cuboid has 2 mm walls.  The fallback must be constrained by
+    ;; that local parallel-face separation, not by its 20 mm smallest extent.
+    (check-true (<= offset (/ 0.002 3))))
   ;; Both outer and subtracted inner boundaries contribute required mesh
   ;; planes, even though the latter no longer exists as a source primitive.
   (define all-critical

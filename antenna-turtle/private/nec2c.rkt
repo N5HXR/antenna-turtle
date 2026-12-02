@@ -62,6 +62,8 @@
  (struct-out nec2c-pattern)
  (struct-out nec2c-pattern-grid)
  (struct-out nec2c-segment-sample)
+ (struct-out nec2c-wire-path-edge)
+ (struct-out nec2c-wire-path)
  (struct-out nec2c-surface-current-sample)
  (struct-out nec2c-volume-current-sample)
  (struct-out nec2c-power-budget)
@@ -150,6 +152,10 @@
 (struct nec2c-segment-sample
   (frequency-mhz wire-id segment current charge-density)
   #:transparent)
+(struct nec2c-wire-path-edge
+  (wire-id start end diameter segment-count)
+  #:transparent)
+(struct nec2c-wire-path (name edges) #:transparent)
 (struct nec2c-surface-current-sample
   (frequency-mhz patch center current-density)
   #:transparent)
@@ -163,7 +169,8 @@
   (frequency-mhz segments power-budget
                  [feedpoints #:auto #:mutable]
                  [surface-currents #:auto #:mutable]
-                 [volume-currents #:auto #:mutable])
+                 [volume-currents #:auto #:mutable]
+                 [wire-paths #:auto #:mutable])
   #:auto-value '()
   #:transparent)
 
@@ -1616,6 +1623,25 @@
                (* wavelength (parsed-nec2c-surface-current-z-wavelengths sample)))
        (parsed-nec2c-surface-current-current-density sample))))
   (define diagnostics (nec2c-diagnostics actual-frequency segments budget))
+  (define path-names
+    (remove-duplicates
+     (append*
+      (for/list ([edge (in-list (model-edges))])
+        (wire-edge-path-marks edge)))
+     equal?))
+  (set-nec2c-diagnostics-wire-paths!
+   diagnostics
+   (for/list ([name (in-list path-names)])
+     (nec2c-wire-path
+      name
+      (for/list ([edge (in-list (model-edges))]
+                 #:when (member name (wire-edge-path-marks edge) equal?))
+        (nec2c-wire-path-edge
+         (wire-edge-id edge)
+         (vertex-point (wire-edge-start edge))
+         (vertex-point (wire-edge-end edge))
+         (wire-edge-diameter edge)
+         (edge-segment-count edge))))))
   (set-nec2c-diagnostics-feedpoints!
    diagnostics
    (for/list ([sample (in-list (parsed-nec2c-report-feeds report))]

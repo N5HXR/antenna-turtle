@@ -282,6 +282,25 @@
   (check-= (first bridged-max) 5 1e-10)
   (clear-bodies))
 
+(test-case "mark-surface retains authored CSG surfaces with body placement"
+  (reset-model!)
+  (move forward 7)
+  (define shell
+    (with-body name marked-shell form surface anchor center
+      (difference
+       (mark-surface exterior
+         (cuboid size '(10 8 20)))
+       (cuboid size '(8 6 20)))))
+  (check-equal? (length (solid-body-surface-marks shell)) 1)
+  (define mark (first (solid-body-surface-marks shell)))
+  (check-equal? (solid-surface-mark-name mark) 'exterior)
+  (define-values (minimum maximum)
+    (m:solid-bounds (solid-surface-mark-solid mark)))
+  (check-point~= (m-point->list minimum) '(2 -4 -10))
+  (check-point~= (m-point->list maximum) '(12 4 10))
+  (clear-bodies)
+  (check-true (m:solid-closed? (solid-surface-mark-solid mark))))
+
 (test-case "scale uniformly transforms a CSG expression around the turtle"
   (reset-model!)
   (define scaled

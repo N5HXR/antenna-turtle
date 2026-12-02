@@ -42,6 +42,10 @@
  show-near-field-poynting-particles
  show-radiation-palette-lab
  show-radiation-comparison
+ surface-current-profile-renderers
+ show-surface-current-profile
+ show-surface-current-comparison
+ (struct-out surface-current-case)
  visualization-handle?
  visualization-update!
  visualization-restage!
@@ -60,6 +64,7 @@
 ;; so wire/NEC2C models keep their plotting support in a minimal install.
 (define optional-openems-bindings (make-hasheq))
 (define-runtime-path openems-path "openems.rkt")
+(define-runtime-path current-profile-path "current-profile.rkt")
 
 (define (optional-openems-binding name)
   (hash-ref!
@@ -81,6 +86,22 @@
 
 (define (openems-accessor who name value)
   ((require-openems-binding who name) value))
+
+(define optional-surface-current-bindings (make-hasheq))
+(define (surface-current-binding name)
+  (hash-ref!
+   optional-surface-current-bindings name
+   (lambda ()
+     (with-handlers ([exn:fail? (lambda (_) #f)])
+       (dynamic-require current-profile-path name)))))
+(define (require-surface-current-binding who name)
+  (or (surface-current-binding name)
+      (raise-user-error
+       who "current-profile support is unavailable")))
+(define (surface-current-accessor who name value)
+  ((require-surface-current-binding who name) value))
+
+(struct surface-current-case (label profile) #:transparent)
 
 (define-runtime-path proportional-plot3d-path "proportional-plot3d.rkt")
 (define-runtime-path opengl-view-path "nec2c-opengl-view.rkt")
@@ -1101,6 +1122,312 @@
    #:y-label
    (format "return loss / S11 (dB, Z0 = ~a ohms)"
            (network-sweep-reference-impedance normalized))))
+
+(define (surface-current-measure who measure sample)
+  (case measure
+    [(net-axis-current)
+     (magnitude
+      (surface-current-accessor
+       who 'surface-current-sample-net-axis-current sample))]
+    [(mean-magnitude)
+     (or (surface-current-accessor
+          who 'surface-current-sample-mean-magnitude sample)
+         (raise-user-error
+          who "the selected backend does not provide surface-current density"))]
+    [(rms-magnitude)
+     (or (surface-current-accessor
+          who 'surface-current-sample-rms-magnitude sample)
+         (raise-user-error
+          who "the selected backend does not provide surface-current density"))]
+    [(maximum-magnitude)
+     (or (surface-current-accessor
+          who 'surface-current-sample-maximum-magnitude sample)
+         (raise-user-error
+          who "the selected backend does not provide surface-current density"))]
+    [else
+     (raise-argument-error
+      who
+      "(or/c 'net-axis-current 'mean-magnitude 'rms-magnitude 'maximum-magnitude)"
+      measure)]))
+
+(define (surface-current-unit measure)
+  (if (eq? measure 'net-axis-current) "A" "A/m"))
+
+(define (surface-current-measure-label measure)
+  (case measure
+    [(net-axis-current) "net axis current"]
+    [(mean-magnitude) "mean surface-current magnitude"]
+    [(rms-magnitude) "RMS surface-current magnitude"]
+    [else "maximum surface-current magnitude"]))
+
+(define (normalize-surface-current-cases who cases)
+  (unless (and (list? cases) (pair? cases)
+               (andmap surface-current-case? cases))
+    (raise-argument-error who "non-empty (listof surface-current-case?)" cases))
+  (for ([item (in-list cases)])
+    (unless ((require-surface-current-binding
+              who 'surface-current-profile-result?)
+             (surface-current-case-profile item))
+      (raise-argument-error
+       who "surface-current-profile-result?"
+       (surface-current-case-profile item))))
+  (define axes
+    (remove-duplicates
+     (for/list ([item (in-list cases)])
+       (surface-current-accessor
+        who 'surface-current-profile-result-axis
+        (surface-current-case-profile item)))))
+  (unless (= (length axes) 1)
+    (raise-arguments-error who "comparison profiles must use the same axis"
+                           "axes" axes))
+  cases)
+
+(define (surface-current-reference who cases measure scale reference)
+  (unless (memq scale '(linear db))
+    (raise-argument-error who "(or/c 'linear 'db)" scale))
+  (unless (or (eq? reference 'shared)
+              (and (real? reference) (positive? reference)))
+    (raise-argument-error who "(or/c 'shared positive-real?)" reference))
+  (and (eq? scale 'db)
+       (if (eq? reference 'shared)
+           (let ([maximum
+                  (for*/fold ([maximum 0])
+                             ([item (in-list cases)]
+                              [sample
+                               (in-list
+                                (surface-current-accessor
+                                 who 'surface-current-profile-result-samples
+                                 (surface-current-case-profile item)))])
+                    (max maximum
+                         (surface-current-measure who measure sample)))])
+             (if (positive? maximum) maximum 1e-300))
+           reference)))
+
+(define (surface-current-case-name item)
+  (format "~a" (surface-current-case-label item)))
+
+(define (resolve-surface-current-relative-case who cases relative-to)
+  (cond
+    [(not relative-to) #f]
+    [(surface-current-case? relative-to)
+     (or (findf (lambda (item) (equal? item relative-to)) cases)
+         (raise-arguments-error
+          who "the relative reference case is not present in the comparison"
+          "relative case" relative-to))]
+    [(or (string? relative-to) (symbol? relative-to))
+     (define requested (format "~a" relative-to))
+     (define matches
+       (filter (lambda (item)
+                 (string=? requested (surface-current-case-name item)))
+               cases))
+     (cond
+       [(null? matches)
+        (raise-arguments-error
+         who "no comparison case has the requested relative-reference label"
+         "requested label" requested
+         "available labels" (map surface-current-case-name cases))]
+       [(pair? (cdr matches))
+        (raise-arguments-error
+         who "the relative-reference label is not unique"
+         "requested label" requested)]
+       [else (car matches)])]
+    [else
+     (raise-argument-error
+      who "(or/c #f string? symbol? surface-current-case?)" relative-to)]))
+
+(define (surface-current-coordinate=? a b)
+  (<= (abs (- a b)) (* 1e-9 (max 1.0 (abs a) (abs b)))))
+
+(define (surface-current-series
+         who cases measure scale reference floor-db relative-case)
+  (define relative-samples
+    (and relative-case
+         (surface-current-accessor
+          who 'surface-current-profile-result-samples
+          (surface-current-case-profile relative-case))))
+  (for/list ([item (in-list cases)] [index (in-naturals)])
+    (define samples
+      (surface-current-accessor
+       who 'surface-current-profile-result-samples
+       (surface-current-case-profile item)))
+    (when (and relative-samples
+               (not (= (length samples) (length relative-samples))))
+      (raise-arguments-error
+       who "relative current profiles must have identical sample coordinates"
+       "case" (surface-current-case-name item)
+       "case sample count" (length samples)
+       "reference case" (surface-current-case-name relative-case)
+       "reference sample count" (length relative-samples)))
+    (cursor-series
+     (surface-current-case-name item)
+     (for/list ([sample (in-list samples)]
+                [relative-sample
+                 (in-list (or relative-samples samples))])
+       (define coordinate
+         (surface-current-accessor
+          who 'surface-current-sample-coordinate sample))
+       (define relative-coordinate
+         (surface-current-accessor
+          who 'surface-current-sample-coordinate relative-sample))
+       (when (and relative-samples
+                  (not (surface-current-coordinate=?
+                        coordinate relative-coordinate)))
+         (raise-arguments-error
+          who "relative current profiles must have identical sample coordinates"
+          "case" (surface-current-case-name item)
+          "case coordinate" coordinate
+          "reference case" (surface-current-case-name relative-case)
+          "reference coordinate" relative-coordinate))
+       (define raw (surface-current-measure who measure sample))
+       (define relative-raw
+         (and relative-samples
+              (surface-current-measure who measure relative-sample)))
+       (define displayed
+         (cond
+           [relative-samples
+            (define ratio (/ (max raw 1e-300)
+                             (max relative-raw 1e-300)))
+            (if (eq? scale 'db)
+                (max floor-db (* 20 (/ (log ratio) (log 10))))
+                ratio)]
+           [(eq? scale 'db)
+            (max floor-db
+                 (* 20 (/ (log (/ (max raw 1e-300) reference)) (log 10))))]
+           [else raw]))
+       (vector coordinate displayed raw relative-raw))
+     (color-at index))))
+
+(define (surface-current-profile-renderers
+         profiles
+         #:measure [measure 'net-axis-current]
+         #:scale [scale 'linear]
+         #:reference [reference 'shared]
+         #:relative-to [relative-to #f]
+         #:floor-db [floor-db -60])
+  (define who 'surface-current-profile-renderers)
+  (define cases
+    (normalize-surface-current-cases
+     who
+     (if (and (list? profiles)
+              (or (null? profiles) (surface-current-case? (first profiles))))
+         profiles
+         (list (surface-current-case "surface current" profiles)))))
+  (unless (and (real? floor-db) (negative? floor-db))
+    (raise-argument-error who "negative-real?" floor-db))
+  (define relative-case
+    (resolve-surface-current-relative-case who cases relative-to))
+  (define effective-reference
+    (surface-current-reference who cases measure scale reference))
+  (for/list ([series
+              (in-list (surface-current-series
+                        who cases measure scale effective-reference floor-db
+                        relative-case))])
+    (lines (cursor-series-points series)
+           #:color (cursor-series-color series)
+           #:width 1.8
+           #:label (cursor-series-label series))))
+
+(define (show-surface-current-cases
+         who cases title
+         #:measure measure #:scale scale #:reference reference
+         #:relative-to relative-to
+         #:floor-db floor-db #:legend? legend?)
+  (normalize-surface-current-cases who cases)
+  (unless (and (real? floor-db) (negative? floor-db))
+    (raise-argument-error who "negative-real?" floor-db))
+  (define effective-reference
+    (surface-current-reference who cases measure scale reference))
+  (define relative-case
+    (resolve-surface-current-relative-case who cases relative-to))
+  (define relative-label
+    (and relative-case (surface-current-case-name relative-case)))
+  (define series
+    (surface-current-series
+     who cases measure scale effective-reference floor-db relative-case))
+  (define axis
+    (surface-current-accessor
+     who 'surface-current-profile-result-axis
+     (surface-current-case-profile (first cases))))
+  (define unit (surface-current-unit measure))
+  (define measure-label (surface-current-measure-label measure))
+  (show-plot
+   (for/list ([item (in-list series)])
+     (lines (cursor-series-points item)
+            #:color (cursor-series-color item)
+            #:width 1.8
+            #:label (cursor-series-label item)))
+   series
+   (lambda (item point)
+     (list
+      (format "~a  |  ~a = ~a m"
+              (cursor-series-label item) axis
+              (cursor-number (vector-ref point 0)))
+      (cond
+        [relative-case
+         (format "~a relative to ~a: ~a~a; ~a ~a versus ~a ~a"
+                 measure-label relative-label
+                 (cursor-number (vector-ref point 1))
+                 (if (eq? scale 'db) " dB" "×")
+                 (cursor-number (vector-ref point 2)) unit
+                 (cursor-number (vector-ref point 3)) unit)]
+        [(eq? scale 'db)
+          (format "~a: ~a dB (shared 0 dB = ~a ~a); ~a ~a"
+                  measure-label (cursor-number (vector-ref point 1))
+                  (cursor-number effective-reference) unit
+                  (cursor-number (vector-ref point 2)) unit)]
+        [else
+         (format "~a: ~a ~a"
+                 measure-label (cursor-number (vector-ref point 1)) unit)])))
+   #:title (if relative-case
+               (format "Current suppression relative to ~a" relative-label)
+               title)
+   #:legend? legend?
+   #:x-label (format "~a coordinate (m)" axis)
+   #:y-label
+   (cond
+     [(and relative-case (eq? scale 'db))
+      (if (eq? measure 'net-axis-current)
+          "relative current (dB)"
+          "relative surface current (dB)")]
+     [relative-case
+      (if (eq? measure 'net-axis-current)
+          "current ratio"
+          "surface-current ratio")]
+     [(eq? scale 'db)
+      (format "~a (dB, 20 log10 amplitude)" measure-label)]
+     [else (format "~a (~a)" measure-label unit)])
+   #:y-min (and (eq? scale 'db) floor-db)
+   #:y-max (and (eq? scale 'db) (not relative-case) 0)))
+
+(define (show-surface-current-profile
+         profile
+         #:measure [measure 'net-axis-current]
+         #:scale [scale 'linear]
+         #:reference [reference 'shared]
+         #:floor-db [floor-db -60]
+         #:legend? [legend? #f])
+  (define who 'show-surface-current-profile)
+  (show-surface-current-cases
+   who (list (surface-current-case "surface current" profile))
+   "OpenEMS surface-current profile"
+   #:measure measure #:scale scale #:reference reference
+   #:relative-to #f
+   #:floor-db floor-db #:legend? legend?))
+
+(define (show-surface-current-comparison
+         cases
+         #:measure [measure 'net-axis-current]
+         #:scale [scale 'linear]
+         #:reference [reference 'shared]
+         #:relative-to [relative-to #f]
+         #:floor-db [floor-db -60]
+         #:legend? [legend? #t])
+  (show-surface-current-cases
+   'show-surface-current-comparison cases
+   "Current-profile comparison"
+   #:measure measure #:scale scale #:reference reference
+   #:relative-to relative-to
+   #:floor-db floor-db #:legend? legend?))
 
 (define (gain-sweep-label-proc series point)
   (list

@@ -899,6 +899,87 @@ form implies PEC; when `material` is omitted it overrides any enclosing
 material context and prints a notice. Explicit `material pec` is accepted,
 while an explicit conductor or dielectric is an error.
 
+Name a diagnostically important portion of the authored surface with
+`mark-surface`. A marker does not add metal or change the Boolean result; it
+remembers only wrapped surface portions that survive on the completed body.
+This is useful for separating a coax shield exterior from its inner wall:
+
+```racket
+(with-body name coax-shield form surface
+  (difference
+    (mark-surface coax-exterior
+      (cuboid size (list outer-width outer-width line-length)))
+    (cuboid size (list inner-width inner-width line-length))))
+```
+
+After simulating with conductor-current field capture, extract a numerical
+profile along an explicitly named model axis:
+
+```racket
+(define no-balun-current
+  (surface-current-profile no-balun-result
+                           #:surface 'coax-exterior
+                           #:axis 'z))
+(define balun-current
+  (surface-current-profile balun-result
+                           #:surface 'coax-exterior
+                           #:axis 'z))
+
+(show-surface-current-comparison
+ (list (surface-current-case "No balun" no-balun-current)
+       (surface-current-case "Balun" balun-current))
+ #:scale 'db
+ #:reference 'shared)
+```
+
+For a suppression experiment, one case can instead serve as the pointwise
+baseline:
+
+```racket
+(show-surface-current-comparison
+ (list (surface-current-case "No choke" no-choke-current)
+       (surface-current-case "Choke" choke-current))
+ #:scale 'db
+ #:relative-to "No choke")
+```
+
+This plots `20 log10(|Ichoke| / |Ino-choke|)` at each coordinate. The
+reference case is the 0 dB curve, negative values are suppression, and
+positive values are increased current. The profiles must use identical native
+sample coordinates; the comparison does not conceal mesh or segment-layout
+differences by interpolating them.
+
+The axis is never guessed from the body's dimensions. “Net axis current” means
+the complex surface-current component parallel to that X, Y, or Z axis,
+integrated around each marked cross-section before its magnitude is taken.
+Mean, RMS, and maximum surface-current-density plots are also available, and
+`write-surface-current-csv` exports all measures for external analysis. These
+investigation-specific plots remain separate from the portable HTML report.
+
+For a NEC thin-wire model, mark the authored feedline path instead. The mark
+does not alter its wire tags or segmentation:
+
+```racket
+(mark-wire-path coax-feedline
+  (move down feedline-length))
+
+(define coax-current
+  (wire-current-profile (nec2c-segment-diagnostics 915)
+                        #:path 'coax-feedline
+                        #:axis 'path))
+
+(show-surface-current-profile coax-current
+                              #:measure 'net-axis-current
+                              #:scale 'db)
+```
+
+`'path` plots cumulative distance along one continuous authored trace. An
+explicit `'x`, `'y`, or `'z` instead plots by global coordinate and projects
+the segment current onto that axis. NEC reports total complex wire current in
+amperes, so the OpenEMS-only surface-density measures do not apply. The
+resulting profile can nevertheless be placed in `surface-current-case` and
+compared against other NEC profiles with the same shared scale.
+
 The same syntax provides a constrained NEC2 surface-body feature. Build the
 body "Minecraft style" as a Boolean union of overlapping cuboids. Antenna
 Turtle removes internal faces with Manifold, examines the exterior in the local

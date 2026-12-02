@@ -1370,6 +1370,8 @@ ordinary bodies:
 (intersect solid-form solid-form ...)
 (hull solid-form ...+)
 (scale factor solid-form ...+)
+(mark-surface name solid-form ...+)
+(mark-wire-path name wire-construction ...+)
 ```
 
 ```racket
@@ -1402,6 +1404,35 @@ operation. `difference` treats its first solid as the base and the remaining
 solids as cutters. `intersect` requires at least two solids. `hull` produces
 one convex hull around its children. Intermediate solids are temporary and do
 not become separate model objects.
+
+`mark-surface` gives selected authored boundary surfaces a persistent identity
+for OpenEMS post-processing. The wrapped solid still participates normally in
+the enclosing Boolean expression; the marker adds no solver geometry. Only
+the portions of its boundary that coincide with the completed body's surviving
+boundary are retained. Reusing a marker name unions those portions, including
+across bodies. Revision 1 requires the marked and completed facets to be
+axis-aligned after the model-to-solver transform.
+
+```racket
+(with-body name coax-shield form surface
+  (difference
+    (mark-surface coax-exterior
+      (cuboid size (list outer-width outer-width line-length)))
+    (cuboid size (list inner-width inner-width line-length))))
+```
+
+`mark-wire-path` is the wire/NEC analogue. It associates every wire edge
+created dynamically by its body with a name, without changing geometry,
+segmentation, or solver cards:
+
+```racket
+(mark-wire-path coax-feedline
+  (move down feedline-length))
+```
+
+The mark follows exporter subdivision, so each NEC segment derived from those
+authored edges can be recovered after a solve. Nested marks are allowed;
+reflection copies marks with the reflected wire.
 
 The ordinary one-argument `(scale factor)` operation remains stateful: it
 changes the scale of subsequent turtle movement and primitives. Within a body,
@@ -2140,6 +2171,106 @@ Captured complex phasors are normalized to one watt of incident power at the
 selected excitation and frequency. The manifest records the reconstruction
 convention as `instantaneous = real(phasor * exp(+j*phase))`, coordinates,
 units, component order, normalization, and source dump details.
+
+### Marked surface-current profiles
+
+`surface-current-profile` extracts numerical conductor current along one
+explicit user axis. It requires a result made with `#:current 'conductors`,
+retained artifacts, and a matching `mark-surface` name:
+
+```racket
+(define exterior-current
+  (surface-current-profile result
+                           #:surface 'coax-exterior
+                           #:axis 'z))
+
+(show-surface-current-profile exterior-current)
+(write-surface-current-csv exterior-current "coax-current.csv")
+```
+
+`#:axis` is always explicit and accepts `'x`, `'y`, or `'z`; no longest
+dimension is inferred. At each native Yee cross-section, the profile stores
+the complex axis-parallel current integrated around the marked cross-section
+in amperes, plus perimeter-weighted mean and RMS current magnitude and maximum
+sampled current magnitude in A/m. The complex current is integrated before its
+magnitude is taken, preserving phase cancellation around the cross-section.
+Profile coordinates are native Yee interval midpoints rather than a silently
+resampled uniform grid.
+
+```racket
+(show-surface-current-comparison
+ (list (surface-current-case "No balun" no-balun-current)
+       (surface-current-case "Sleeve balun" balun-current))
+ #:measure 'net-axis-current
+ #:scale 'db
+ #:reference 'shared
+ #:floor-db -50)
+```
+
+`#:measure` accepts `'net-axis-current`, `'mean-magnitude`,
+`'rms-magnitude`, or `'maximum-magnitude`. `#:scale` is `'linear` or `'db`;
+the dB view uses `20 log10` amplitude scaling. `#:reference` may be `'shared`
+or a positive value in the selected measure's physical unit. The extraction
+and charts are ordinary Racket analysis features and are deliberately not
+added to the general HTML report.
+
+To plot suppression relative to one comparison case, select it by label with
+`#:relative-to`:
+
+```racket
+(show-surface-current-comparison
+ (list (surface-current-case "No choke" unchoked-current)
+       (surface-current-case "100 ohm choke" choke-100-current)
+       (surface-current-case "500 ohm choke" choke-500-current))
+ #:measure 'net-axis-current
+ #:scale 'db
+ #:relative-to "No choke"
+ #:floor-db -60)
+```
+
+The selected case is plotted at 0 dB. Every other curve is the point-by-point
+amplitude ratio `20 log10(|Icase| / |Ireference|)`, so -20 dB means one tenth
+the reference current at that coordinate; positive values show an increase.
+With `#:scale 'linear`, the plot shows the direct amplitude ratio instead.
+Relative profiles must have the same axis and identical native sample
+coordinates. The comparison deliberately refuses to interpolate mismatched
+meshes or segment layouts.
+
+### Marked NEC wire-current profiles
+
+NEC directly reports the complex total axial current of every thin-wire
+segment. Mark the relevant turtle construction with `mark-wire-path`, request
+segment diagnostics, and adapt those samples into the same profile and
+comparison chain used above:
+
+```racket
+(mark-wire-path coax-feedline
+  (move down feedline-length))
+
+(define diagnostics (nec2c-segment-diagnostics 915))
+(define coax-current
+  (wire-current-profile diagnostics
+                        #:path 'coax-feedline
+                        #:axis 'path))
+
+(show-surface-current-profile coax-current
+                              #:measure 'net-axis-current
+                              #:scale 'db)
+```
+
+`#:axis 'path` uses cumulative distance in authored traversal order and
+requires one continuous trace. `#:axis 'x`, `'y`, or `'z` instead uses the
+global segment-center coordinate and projects the complex wire current onto
+that axis. `wire-current-profile` also accepts a `nec2c-pattern-grid` or
+`nec2c-near-field-result` containing diagnostics, allowing an existing solve
+to be reused.
+
+NEC's thin-wire result is total current in amperes, not a sampled surface
+current density. Consequently NEC profiles support
+`#:measure 'net-axis-current`; the mean, RMS, and maximum A/m measures remain
+OpenEMS-only. NEC and OpenEMS profiles otherwise share
+`surface-current-case`, `show-surface-current-comparison`, shared dB scaling,
+and the same `20 log10` amplitude convention.
 
 ### `(write-html-report result destination ...)`
 

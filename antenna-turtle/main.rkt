@@ -7,6 +7,7 @@
          "private/export-matlab.rkt"
          "private/export-matlab-loft.rkt"
          "private/nec2c.rkt"
+         "private/wire-current-profile.rkt"
          "private/nec2c-html-report.rkt"
          "private/nec2c-view.rkt"
          "private/material-dsl.rkt"
@@ -67,6 +68,7 @@
                    "private/html-report.rkt"
                    "private/solid-view.rkt"
                    "private/openems.rkt"
+                   "private/openems-surface-current.rkt"
                    "private/openems-power.rkt")
           (provide
            (all-from-out "private/solid-core.rkt")
@@ -79,6 +81,7 @@
            (all-from-out "private/nec2c-surface.rkt")
            (all-from-out "private/html-report.rkt")
            (all-from-out "private/openems.rkt")
+           (all-from-out "private/openems-surface-current.rkt")
            (all-from-out "private/openems-power.rkt")
            show-solid-model)
           (set! validate-enabled-scenes! validate-solid-scene!))))
@@ -91,6 +94,7 @@
  #%braces
  (all-from-out (planet jphelps/loop:1:25))
  (all-from-out "private/nec2c.rkt")
+ (all-from-out "private/wire-current-profile.rkt")
  (all-from-out "private/nec2c-html-report.rkt")
  (all-from-out "private/nec2c-view.rkt")
  (all-from-out "private/electrical-units.rkt")
@@ -117,6 +121,7 @@
              point-vector-local spread-local
              mark-feed
              call-with-wire call-with-points call-with-scale call-from-here
+             call-with-wire-path-mark
              call-with-maximum-segment-length
              call-with-conductivity
              call-with-warp call-with-surface call-with-reflection
@@ -135,6 +140,7 @@
  feed
  reflect
  radial-repeat
+ mark-wire-path
  with-wire
  with-points
  from-here
@@ -597,6 +603,19 @@
 
 (define-syntax-rule (with-wire body ...)
   (call-with-wire (lambda () body ...)))
+
+(define-syntax (mark-wire-path stx)
+  (syntax-parse stx
+    [(_ name:id body ...+)
+     #`(call-with-wire-path-mark '#,(syntax-e #'name)
+                                (lambda () body ...))]
+    [(_ name:expr body ...+)
+     #'(call-with-wire-path-mark name (lambda () body ...))]
+    [(_ . _)
+     (raise-syntax-error
+      'mark-wire-path
+      "expected (mark-wire-path NAME wire-construction ...+)"
+      stx)]))
 
 (define-syntax-rule (with-points body ...)
   (call-with-points (lambda () body ...)))

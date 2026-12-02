@@ -6,7 +6,7 @@
          "solid-primitives.rkt"
          (for-syntax racket/base racket/list syntax/parse))
 
-(provide with-body union difference intersect hull scale)
+(provide with-body mark-surface union difference intersect hull scale)
 
 (begin-for-syntax
   (define (name-expression value)
@@ -100,6 +100,18 @@
 
 (define-syntax-rule (hull body ...)
   (call-with-csg-operation 'hull (lambda () body ...)))
+
+(define-syntax (mark-surface stx)
+  (syntax-parse stx
+    [(_ name:id body ...+)
+     #`(call-with-csg-surface-mark '#,(syntax-e #'name)
+                                  (lambda () body ...))]
+    [(_ name:expr body ...+)
+     #'(call-with-csg-surface-mark name (lambda () body ...))]
+    [(_ . _)
+     (raise-syntax-error
+      'mark-surface
+      "expected (mark-surface NAME solid-expression ...)" stx)]))
 
 ;; Preserve the ordinary one-argument scale procedure (including first-class
 ;; references to it) while adding a scoped CSG expression form.

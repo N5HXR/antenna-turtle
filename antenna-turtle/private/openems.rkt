@@ -87,10 +87,13 @@
 
 (struct exported-body
   (name filename material priority minimum maximum sha1 triangles
-        metal-thickness surface-facets form material-source)
+        metal-thickness surface-facets form material-source surface-marks)
   #:transparent)
 
-(struct exported-facet (points-2d transform plane-axis plane-coordinate)
+(struct exported-facet (points-2d transform plane-axis plane-coordinate normal-sign)
+  #:transparent)
+
+(struct exported-surface-mark (name facets)
   #:transparent)
 
 (struct exported-sheet
@@ -409,6 +412,29 @@
    (map (lambda (value limit) (min limit (+ value padding)))
         maximum domain-maximum)))
 
+(define (minimum-distinct-separation values)
+  (define sorted (sort values <))
+  (define scale (max 1 (for/fold ([maximum 0]) ([value (in-list sorted)])
+                         (max maximum (abs value)))))
+  (define tolerance (* scale 1e-9))
+  (for/fold ([minimum #f]) ([first (in-list sorted)]
+                            [second (in-list (if (null? sorted) '() (rest sorted)))])
+    (define separation (- second first))
+    (if (> separation tolerance)
+        (if minimum (min minimum separation) separation)
+        minimum)))
+
+(define (body-surface-plane-separation body)
+  (define separations
+    (filter
+     values
+     (for/list ([axis (in-range 3)])
+       (minimum-distinct-separation
+        (for/list ([facet (in-list (exported-body-surface-facets body))]
+                   #:when (= axis (exported-facet-plane-axis facet)))
+          (exported-facet-plane-coordinate facet))))))
+  (and (pair? separations) (apply min separations)))
+
 (define (capture-dumps capture capture-constraints geometry
                        domain-minimum domain-maximum shell-offset)
   (if (not capture)
@@ -435,11 +461,16 @@
                             (filter positive?
                                     (map - (geometry-maximum item)
                                          (geometry-minimum item)))]
+                           [surface-plane-separation
+                            (body-surface-plane-separation item)]
                            [body-offset
-                            (if (null? positive-spans)
-                                shell-offset
-                                (min shell-offset
-                                     (/ (apply min positive-spans) 3)))])
+                            (apply min
+                                   (filter values
+                                           (list shell-offset
+                                                 (and (pair? positive-spans)
+                                                      (/ (apply min positive-spans) 3))
+                                                 (and surface-plane-separation
+                                                      (/ surface-plane-separation 3)))))])
                       (let-values ([(minimum maximum)
                                   (expanded-capture-bounds
                                    (geometry-minimum item)
@@ -454,6 +485,7 @@
                         (hash 'method "yee-shell"
                               'geometry_index geometry-index
                               'sample_offset_m body-offset
+                              'sampling "adjacent-yee-interval"
                               'two_sided two-sided?))
                       (list
                        (exported-field-dump
@@ -675,7 +707,20 @@
              (exported-body-metal-thickness body)
              (model-frequency))
             'null)
-        'surface_facet_count (length (exported-body-surface-facets body))))
+        'surface_facet_count (length (exported-body-surface-facets body))
+        'surface_marks
+        (for/list ([mark (in-list (exported-body-surface-marks body))])
+          (hash
+           'name (format "~a" (exported-surface-mark-name mark))
+           'facets
+           (for/list ([facet (in-list (exported-surface-mark-facets mark))])
+             (hash
+              'normal_axis
+              (symbol->string
+               (list-ref '(x y z) (exported-facet-plane-axis facet)))
+              'normal_sign (exported-facet-normal-sign facet)
+              'plane_coordinate_m (exported-facet-plane-coordinate facet)
+              'points_solver_m (facet-points-3d facet)))))))
 
 (define (axis-aligned-surface-facets who name solid)
   (define mesh (m:solid->mesh solid))
@@ -724,8 +769,79 @@
                  (list-ref origin (first in-plane-axes)))
               (- (list-ref point (second in-plane-axes))
                  (list-ref origin (second in-plane-axes))))))
+    (define ab (map - (second points) (first points)))
+    (define ac (map - (third points) (first points)))
+    (define cross-product
+      (list (- (* (second ab) (third ac)) (* (third ab) (second ac)))
+            (- (* (third ab) (first ac)) (* (first ab) (third ac)))
+            (- (* (first ab) (second ac)) (* (second ab) (first ac)))))
     (exported-facet points-2d transform normal-axis
-                    (list-ref origin normal-axis))))
+                    (list-ref origin normal-axis)
+                    (if (negative? (list-ref cross-product normal-axis)) -1 1))))
+
+(define (facet-points-3d facet)
+  (for/list ([point (in-list (exported-facet-points-2d facet))])
+    (for/list ([row (in-list (exported-facet-transform facet))])
+      (+ (* (first row) (first point))
+         (* (second row) (second point))
+         (fourth row)))))
+
+(define (point-in-triangle-2d? point triangle tolerance)
+  (define (cross-2d a b c)
+    (- (* (- (first b) (first a)) (- (second c) (second a)))
+       (* (- (second b) (second a)) (- (first c) (first a)))))
+  (define signs
+    (for/list ([a (in-list triangle)]
+               [b (in-list (append (rest triangle) (list (first triangle))))])
+      (cross-2d a b point)))
+  (or (andmap (lambda (value) (>= value (- tolerance))) signs)
+      (andmap (lambda (value) (<= value tolerance)) signs)))
+
+(define (facet-contained-in-mark? facet marked-facets)
+  (define axis (exported-facet-plane-axis facet))
+  (define in-plane-axes (remove axis '(0 1 2)))
+  (define points (facet-points-3d facet))
+  (define scale
+    (max 1 (for*/fold ([maximum 0]) ([point (in-list points)]
+                                     [coordinate (in-list point)])
+             (max maximum (abs coordinate)))))
+  (define tolerance (* scale 1e-8))
+  (for/or ([marked (in-list marked-facets)]
+           #:when (and (= axis (exported-facet-plane-axis marked))
+                       (<= (abs (- (exported-facet-plane-coordinate facet)
+                                   (exported-facet-plane-coordinate marked)))
+                           tolerance)))
+    (define marked-triangle
+      (for/list ([point (in-list (facet-points-3d marked))])
+        (map (lambda (coordinate-axis) (list-ref point coordinate-axis))
+             in-plane-axes)))
+    (for/and ([point (in-list points)])
+      (point-in-triangle-2d?
+       (map (lambda (coordinate-axis) (list-ref point coordinate-axis))
+            in-plane-axes)
+       marked-triangle tolerance))))
+
+(define (export-surface-marks who body transform final-facets)
+  (for/list ([mark (in-list (solid-body-surface-marks body))])
+    (define transformed (m:transform (solid-surface-mark-solid mark) transform))
+    (dynamic-wind
+      void
+      (lambda ()
+        (define marked-facets
+          (axis-aligned-surface-facets
+           who (solid-surface-mark-name mark) transformed))
+        (define surviving
+          (filter (lambda (facet)
+                    (facet-contained-in-mark? facet marked-facets))
+                  final-facets))
+        (when (null? surviving)
+          (raise-arguments-error
+           who
+           "marked surface does not coincide with the completed body's boundary"
+           "body" (solid-body-name body)
+           "surface" (solid-surface-mark-name mark)))
+        (exported-surface-mark (solid-surface-mark-name mark) surviving))
+      (lambda () (m:solid-close! transformed)))))
 
 (define (sheet-manifest sheet start-mhz stop-mhz)
   (hash 'representation "planar-polygon"
@@ -820,6 +936,12 @@
         (define path (build-path directory filename))
         (m:write-stl transformed path #:name (sanitize-label (solid-body-name body)))
         (define-values (minimum maximum) (m:solid-bounds transformed))
+        (define surface-facets
+          (if (or boundary-export?
+                  (pair? (solid-body-surface-marks body)))
+              (axis-aligned-surface-facets
+               'openems-sweep (solid-body-name body) transformed)
+              '()))
         (exported-body
          (solid-body-name body)
          filename
@@ -830,12 +952,13 @@
          (file-sha1 path)
          (m:solid-num-triangles transformed)
          (solid-body-metal-thickness body)
-         (if boundary-export?
-             (axis-aligned-surface-facets
-              'openems-sweep (solid-body-name body) transformed)
-             '())
+         surface-facets
          (solid-body-form body)
-         (solid-body-material-source body)))
+         (solid-body-material-source body)
+         (if (null? (solid-body-surface-marks body))
+             '()
+             (export-surface-marks
+              'openems-sweep body transform surface-facets))))
       (lambda () (m:solid-close! transformed)))))
 
 (define (list-subtract first second)

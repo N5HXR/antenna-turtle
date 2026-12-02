@@ -12,6 +12,7 @@
 (provide call-with-csg-body
          csg-context-active?
          call-with-csg-operation
+         call-with-csg-surface-mark
          call-with-csg-scale
          add-csg-body
          csg-cuboid
@@ -25,9 +26,11 @@
 ;; can consequently travel through add-body's ordinary anchor and placement
 ;; path exactly once.
 (struct csg-context (entry-transform entry-scale) #:transparent)
+(struct csg-body-value (solid surface-marks) #:transparent)
 
 (define current-csg-context (make-parameter #f))
 (define current-csg-collector (make-parameter #f))
+(define current-csg-surface-marks (make-parameter #f))
 
 (define (csg-context-active?) (and (current-csg-context) #t))
 
@@ -170,6 +173,29 @@
 (define (call-with-csg-operation operation thunk)
   (collect-solid! operation (capture-operation operation thunk)))
 
+(define (surface-mark-name who value)
+  (unless (or (symbol? value)
+              (and (string? value) (not (string=? value ""))))
+    (raise-argument-error who "(or/c symbol? non-empty-string?)" value))
+  value)
+
+(define identity-transform
+  '((1 0 0 0) (0 1 0 0) (0 0 1 0)))
+
+(define (call-with-csg-surface-mark name thunk)
+  (surface-mark-name 'mark-surface name)
+  (define marks (current-csg-surface-marks))
+  (unless marks
+    (error 'mark-surface "surface marks may only be used inside with-body"))
+  (define source (capture-operation 'union thunk))
+  ;; The surrounding CSG operation owns SOURCE.  Retain an independent handle
+  ;; describing the authored surface until add-body applies the body's final
+  ;; anchor and placement transform.
+  (set-box! marks
+            (cons (solid-surface-mark name (m:transform source identity-transform))
+                  (unbox marks)))
+  (collect-solid! 'mark-surface source))
+
 (define (context-current-point)
   (define transform (context-relative-transform 'scale))
   (matrix-translation transform))
@@ -199,8 +225,11 @@
                  (current-geometry-scale)))
   (call-from-here
    (lambda ()
-     (parameterize ([current-csg-context context])
-       (capture-operation 'union thunk)))))
+     (define marks (box '()))
+     (parameterize ([current-csg-context context]
+                    [current-csg-surface-marks marks])
+       (csg-body-value (capture-operation 'union thunk)
+                       (reverse (unbox marks)))))))
 
 (define (add-csg-body name material geometry
                       #:priority [priority #f]
@@ -209,10 +238,14 @@
                       #:metal-thickness [metal-thickness #f]
                       #:form [form 'solid]
                       #:material-source [material-source 'explicit-or-context])
+  (unless (csg-body-value? geometry)
+    (raise-argument-error 'add-csg-body "csg-body-value?" geometry))
+  (define solid (csg-body-value-solid geometry))
+  (define marks (csg-body-value-surface-marks geometry))
   (dynamic-wind
     void
     (lambda ()
-      (add-body name material geometry
+      (add-body name material solid
                 #:priority priority
                 #:precedence
                 (or precedence
@@ -221,8 +254,12 @@
                 #:anchor anchor
                 #:metal-thickness metal-thickness
                 #:form form
-                #:material-source material-source))
-    (lambda () (close-solid! geometry))))
+                #:material-source material-source
+                #:surface-marks marks))
+    (lambda ()
+      (close-solid! solid)
+      (for ([mark (in-list marks)])
+        (close-solid! (solid-surface-mark-solid mark))))))
 
 (define (csg-cuboid size #:anchor [anchor 'center])
   (define dimensions (dimension-list 'cuboid size 3))

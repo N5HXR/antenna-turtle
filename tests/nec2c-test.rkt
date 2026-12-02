@@ -82,6 +82,56 @@ REPORT
   (check-equal? (radiation-case-title case) "comparison title")
   (check-equal? (radiation-case-grid case) 'grid-placeholder))
 
+(test-case "marked NEC wire paths produce backend-neutral current profiles"
+  (reset-model!)
+  (model frequency 300 max-length 1)
+  (wire-on)
+  (mark-wire-path coax-exterior
+    (move up 1 steps 2))
+  (define edges (model-edges))
+  (check-equal? (length edges) 2)
+  (for ([edge (in-list edges)])
+    (check-equal? (wire-edge-path-marks edge) '(coax-exterior)))
+  (define diagnostics
+    (nec2c-diagnostics
+     300
+     (list (nec2c-segment-sample 300 1 1 1+2i #f)
+           (nec2c-segment-sample 300 2 1 3+4i #f))
+     #f))
+  (set-nec2c-diagnostics-wire-paths!
+   diagnostics
+   (list
+    (nec2c-wire-path
+     'coax-exterior
+     (for/list ([edge (in-list edges)])
+       (nec2c-wire-path-edge
+        (wire-edge-id edge)
+        (vertex-point (wire-edge-start edge))
+        (vertex-point (wire-edge-end edge))
+        (wire-edge-diameter edge)
+        1)))))
+  (define profile
+    (wire-current-profile diagnostics #:path 'coax-exterior #:axis 'path))
+  (check-equal? (surface-current-profile-result-axis profile) 'path)
+  (check-equal?
+   (map surface-current-sample-coordinate
+        (surface-current-profile-result-samples profile))
+   '(1/4 3/4))
+  (check-equal?
+   (map surface-current-sample-net-axis-current
+        (surface-current-profile-result-samples profile))
+   '(1+2i 3+4i))
+  (check-equal?
+   (length
+    (surface-current-profile-renderers
+     (list (surface-current-case "NEC" profile))
+     #:measure 'net-axis-current))
+   1)
+  (check-exn
+   #rx"does not provide surface-current density"
+   (lambda ()
+     (surface-current-profile-renderers profile #:measure 'rms-magnitude))))
+
 (test-case "NEC2C execution-engine settings validate and parameterize"
   (check-eq? (nec2c-wire-engine) 'nec2)
   (check-eq? (nec2c-ground-engine) 'nec2)
