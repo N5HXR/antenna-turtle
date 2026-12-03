@@ -1,6 +1,7 @@
 #lang racket/base
 
 (require racket/list
+         racket/port
          "field-capture.rkt"
          "openems.rkt"
          "simulation-profile.rkt"
@@ -12,40 +13,47 @@
                                 #:octave [octave #f]
                                 #:keep-artifacts? [keep-artifacts? #t]
                                 #:progress? [progress? #t]
+                                #:quiet? [quiet? #f]
                                 #:record-radiation? [record-radiation? #t]
                                 #:field-capture [capture #f]
                                 #:dry-run? [dry-run? #f]
                                 #:timeout [timeout #f])
   (unless (simulation-profile? profile)
     (raise-argument-error 'simulate "simulation-profile?" profile))
-  (openems-sweep
-   start-mhz stop-mhz
-   #:steps (simulation-profile-frequency-steps profile)
-   #:cells-per-wavelength
-   (simulation-profile-cells-per-wavelength profile)
-   #:minimum-dielectric-cells
-   (simulation-profile-minimum-dielectric-cells profile)
-   #:minimum-trace-cells
-   (simulation-profile-minimum-trace-cells profile)
-   #:metal-edge-resolution
-   (simulation-profile-metal-edge-resolution profile)
-   #:mesh-grading (simulation-profile-mesh-grading profile)
-   #:padding-wavelengths
-   (simulation-profile-padding-wavelengths profile)
-   #:max-timesteps (simulation-profile-maximum-timesteps profile)
-   #:end-criteria (simulation-profile-end-criteria profile)
-   #:wire-segments (simulation-profile-wire-segments profile)
-   #:minimum-wire-cells
-   (simulation-profile-minimum-wire-cells profile)
-   #:wire-halo-radii
-   (simulation-profile-wire-halo-radii profile)
-   #:octave octave
-   #:keep-artifacts? keep-artifacts?
-   #:progress? progress?
-   #:record-radiation? record-radiation?
-   #:field-capture capture
-   #:dry-run? dry-run?
-   #:timeout timeout))
+  (define (run)
+    (openems-sweep
+     start-mhz stop-mhz
+     #:steps (simulation-profile-frequency-steps profile)
+     #:cells-per-wavelength
+     (simulation-profile-cells-per-wavelength profile)
+     #:minimum-dielectric-cells
+     (simulation-profile-minimum-dielectric-cells profile)
+     #:minimum-trace-cells
+     (simulation-profile-minimum-trace-cells profile)
+     #:metal-edge-resolution
+     (simulation-profile-metal-edge-resolution profile)
+     #:mesh-grading (simulation-profile-mesh-grading profile)
+     #:padding-wavelengths
+     (simulation-profile-padding-wavelengths profile)
+     #:max-timesteps (simulation-profile-maximum-timesteps profile)
+     #:end-criteria (simulation-profile-end-criteria profile)
+     #:wire-segments (simulation-profile-wire-segments profile)
+     #:minimum-wire-cells
+     (simulation-profile-minimum-wire-cells profile)
+     #:wire-halo-radii
+     (simulation-profile-wire-halo-radii profile)
+     #:octave octave
+     #:keep-artifacts? keep-artifacts?
+     #:progress? progress?
+     #:record-radiation? record-radiation?
+     #:field-capture capture
+     #:dry-run? dry-run?
+     #:timeout timeout))
+  (if quiet?
+      (parameterize ([current-output-port (open-output-nowhere)]
+                     [current-error-port (open-output-nowhere)])
+        (run))
+      (run)))
 
 (begin-for-syntax
   (define (parse-settings stx items)
@@ -61,13 +69,13 @@
          'simulate "expected a contextual setting name" stx key-stx))
       (define key (syntax-e key-stx))
       (unless (memq key
-                    '(engine sweep profile octave keep-artifacts progress
+                    '(engine sweep profile octave keep-artifacts progress quiet
                              record-radiation record-fields dry-run timeout))
        (raise-syntax-error
          'simulate
          (string-append
           "expected engine, sweep, profile, octave, keep-artifacts, "
-          "progress, record-radiation, record-fields, dry-run, or timeout setting")
+          "progress, quiet, record-radiation, record-fields, dry-run, or timeout setting")
          stx key-stx))
       (when (hash-has-key? result key)
         (raise-syntax-error
@@ -103,6 +111,7 @@
           #,@(optional-keyword
               settings 'keep-artifacts #'#:keep-artifacts?)
           #,@(optional-keyword settings 'progress #'#:progress?)
+          #,@(optional-keyword settings 'quiet #'#:quiet?)
           #,@(optional-keyword
               settings 'record-radiation #'#:record-radiation?)
           #,@(optional-keyword settings 'record-fields #'#:field-capture)

@@ -310,15 +310,22 @@
     #:exists 'truncate/replace
     (lambda (out) (displayln "#!/bin/sh" out) (displayln "exit 0" out)))
   (file-or-directory-permissions mock-octave #o755)
+  (define routine-output (open-output-string))
+  (define routine-errors (open-output-string))
   (define failure
-    (with-handlers ([exn:fail:openems? values])
-      (simulate engine openems
-                sweep '(850 950)
-                profile draft
-                octave mock-octave
-                progress #f
-                record-radiation #f)
-      #f))
+    (parameterize ([current-output-port routine-output]
+                   [current-error-port routine-errors])
+      (with-handlers ([exn:fail:openems? values])
+        (simulate engine openems
+                  sweep '(850 950)
+                  profile draft
+                  octave mock-octave
+                  progress #f
+                  quiet #t
+                  record-radiation #f)
+        #f)))
+  (check-equal? (get-output-string routine-output) "")
+  (check-equal? (get-output-string routine-errors) "")
   (check-true (exn:fail:openems? failure))
   (define run (exn:fail:openems-run-info failure))
   (define artifacts (openems-run-info-artifacts run))

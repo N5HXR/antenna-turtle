@@ -1994,6 +1994,7 @@ open plots. Its complete contextual signature is:
           [octave path-or-#f]
           [keep-artifacts boolean]
           [progress boolean]
+          [quiet boolean]
           [record-radiation boolean]
           [record-fields field-capture-request]
           [dry-run boolean]
@@ -2002,9 +2003,12 @@ open plots. Its complete contextual signature is:
 
 `sweep` is required and `profile` defaults to `standard`. `octave` defaults to
 `#f` (use `octave-executable`, `OCTAVE`, or `PATH` discovery), artifact
-retention and progress default to `#t`, radiation recording defaults to `#t`,
-field recording and dry-run mode default to disabled, and timeout defaults to `#f`
-(unlimited). Numerical policy lives in the profile:
+retention and progress default to `#t`, quiet mode defaults to `#f`, radiation
+recording defaults to `#t`, field recording and dry-run mode default to
+disabled, and timeout defaults to `#f` (unlimited). With `quiet #t`, routine
+simulation output—including artifact paths, mesh notices, and dry-run
+summaries—is suppressed; exceptions still propagate normally. Numerical
+policy lives in the profile:
 
 ```racket
 (define result
@@ -2018,6 +2022,7 @@ field recording and dry-run mode default to disabled, and timeout defaults to `#
   (simulate engine openems
             sweep '(650 1350)
             profile standard
+            quiet #t
             record-radiation #f))
 
 (define convergence

@@ -1210,12 +1210,18 @@ The compact simulation frontend separates solver policy from visualization:
 (define result
   (simulate engine openems
             sweep '(800 1050)
-            profile draft))
+            profile draft
+            quiet #t))
 
 (show-return-loss-sweep result)
 (define pattern (radiation-pattern result))
 (show-radiation-pattern-opengl pattern #:palette 'electric)
 ```
+
+`quiet #t` suppresses routine simulation messages such as retained-artifact
+paths and mesh notices. It is useful for automated sweeps; solver failures and
+other exceptions still propagate normally. It is independent of `progress`,
+which controls the graphical progress window.
 
 `draft` selects lambda/20, four dielectric cells, 100,000 maximum timesteps,
 and -40 dB termination. `standard` selects lambda/30, six dielectric cells,
