@@ -1652,6 +1652,8 @@ window unless the program explicitly calls a `show-*` operation:
 (show-return-loss-sweep sweep)
 (show-smith-chart sweep)
 (show-radiation-cut horizontal-cut)
+(show-radiation-cut sphere) ; reuse the grid for an azimuth cut at elevation 0
+(show-radiation-cut sphere #:cut 'elevation #:azimuth 90)
 (show-radiation-pattern-3d sphere)
 (show-radiation-pattern-opengl sphere #:palette 'magma)
 (show-gain-sweep performance)

@@ -554,7 +554,7 @@
     (and (real? gain)
          (- (max floor-db (if normalize? (- gain peak) gain)) floor-db))))
 
-(define (radiation-cut-cursor-points pattern component floor-db normalize?)
+(define (pattern-radiation-cut-cursor-points pattern component floor-db normalize?)
   (define samples (nec2c-pattern-samples pattern))
   (define transform
     (gain-transform (map (lambda (sample) (sample-gain sample component)) samples)
@@ -573,15 +573,18 @@
                     angle-degrees gain))))))
 
 (define (radiation-cut-renderers pattern
+                                 #:cut [cut 'azimuth]
+                                 #:azimuth [azimuth 0]
+                                 #:elevation [elevation 0]
                                  #:component [component 'total]
                                  #:floor-db [floor-db -40]
                                  #:normalize? [normalize? #t])
-  (unless (nec2c-pattern? pattern)
-    (raise-argument-error 'radiation-cut-renderers "nec2c-pattern?" pattern))
   (unless (and (real? floor-db) (< floor-db 0))
     (raise-argument-error 'radiation-cut-renderers "negative-real?" floor-db))
   (define points
-    (radiation-cut-cursor-points pattern component floor-db normalize?))
+    (radiation-cut-cursor-points
+     'radiation-cut-renderers pattern cut azimuth elevation
+     component floor-db normalize?))
   (list (polar-axes)
         (lines (for/list ([point (in-list points)])
                  (vector (vector-ref point 0) (vector-ref point 1)))
@@ -630,13 +633,14 @@
      "component" component))
   (apply max gains))
 
-(define (grid-cut-directions grid cut azimuth elevation)
+(define (grid-cut-directions grid cut azimuth elevation
+                             [who 'radiation-cut-comparison-renderers])
   (case cut
     [(azimuth)
      (define phis (nec2c-pattern-grid-phi-values grid))
      (when (null? phis)
        (raise-arguments-error
-        'radiation-cut-comparison-renderers
+        who
         "a radiation-pattern grid has no azimuth samples"))
      ;; Repeat the first direction at +360 degrees so the plotted horizontal
      ;; cut is visibly closed without requiring a duplicate solver sample.
@@ -648,7 +652,7 @@
      (define thetas (nec2c-pattern-grid-theta-values grid))
      (when (null? thetas)
        (raise-arguments-error
-        'radiation-cut-comparison-renderers
+        who
         "a radiation-pattern grid has no elevation samples"))
      ;; One meridian supplies the first half of the vertical great circle;
      ;; its reciprocal bearing supplies the second.  A grounded grid ends at
@@ -657,8 +661,46 @@
       (for/list ([theta (in-list (reverse thetas))])
         (define sample-elevation (- 90 theta))
         (vector sample-elevation azimuth sample-elevation))
-      (for/list ([theta (in-list (rest thetas))])
+     (for/list ([theta (in-list (rest thetas))])
         (vector (+ 90 theta) (+ azimuth 180) (- 90 theta))))]))
+
+(define (grid-radiation-cut-cursor-points who grid cut azimuth elevation
+                                          component floor-db normalize?)
+  (validate-radiation-cut-options
+   who cut 'relative component floor-db azimuth elevation)
+  (define reference-peak
+    (if normalize? (grid-component-peak who grid component) 0))
+  (for/list ([direction
+              (in-list
+               (grid-cut-directions grid cut azimuth elevation who))])
+    (define plot-angle (vector-ref direction 0))
+    (define sampled-gain
+      (gain-at grid
+               #:azimuth (vector-ref direction 1)
+               #:elevation (vector-ref direction 2)
+               #:component component))
+    ;; NEC represents an exact field null with unavailable logarithmic gain.
+    ;; Display such a direction at the floor, as the comparison viewer does.
+    (define gain (if (real? sampled-gain) sampled-gain -inf.0))
+    (define displayed-gain
+      (if (real? sampled-gain) (- sampled-gain reference-peak) -inf.0))
+    (define radius (- (max floor-db displayed-gain) floor-db))
+    (define angle (degrees->radians plot-angle))
+    (vector (* radius (cos angle)) (* radius (sin angle))
+            plot-angle gain)))
+
+(define (radiation-cut-cursor-points who pattern cut azimuth elevation
+                                     component floor-db normalize?)
+  (cond
+    [(nec2c-pattern? pattern)
+     (pattern-radiation-cut-cursor-points
+      pattern component floor-db normalize?)]
+    [(nec2c-pattern-grid? pattern)
+     (grid-radiation-cut-cursor-points
+      who pattern cut azimuth elevation component floor-db normalize?)]
+    [else
+     (raise-argument-error
+      who "(or/c nec2c-pattern? nec2c-pattern-grid?)" pattern)]))
 
 (define (radiation-cut-case-points case cut azimuth elevation component
                                    shared-peak floor-db)
@@ -1535,18 +1577,27 @@
    #:theme theme))
 
 (define (show-radiation-cut pattern
+                            #:cut [cut 'azimuth]
+                            #:azimuth [azimuth 0]
+                            #:elevation [elevation 0]
                             #:component [component 'total]
                             #:floor-db [floor-db -40]
                             #:normalize? [normalize? #t]
                             #:legend? [legend? #f])
+  (define radius-limit (- floor-db))
   (define series
     (list
      (cursor-series
       (symbol->string component)
-      (radiation-cut-cursor-points pattern component floor-db normalize?)
+      (radiation-cut-cursor-points
+       'show-radiation-cut pattern cut azimuth elevation
+       component floor-db normalize?)
       "steelblue")))
   (show-plot
    (radiation-cut-renderers pattern
+                            #:cut cut
+                            #:azimuth azimuth
+                            #:elevation elevation
                             #:component component
                             #:floor-db floor-db
                             #:normalize? normalize?)
@@ -1557,10 +1608,23 @@
               (cursor-series-label series)
               (cursor-number (vector-ref point 2)))
       (format "gain: ~a dBi" (cursor-number (vector-ref point 3)))))
-   #:title (format "NEC2C ~a pattern" (nec2c-pattern-kind pattern))
+   #:title
+   (if (nec2c-pattern? pattern)
+       (format "NEC2C ~a pattern" (nec2c-pattern-kind pattern))
+       (format "NEC2C ~a cut at ~a ~a°"
+               cut
+               (if (eq? cut 'elevation) "azimuth" "elevation")
+               (if (eq? cut 'elevation) azimuth elevation)))
    #:legend? legend?
    #:x-label #f
-   #:y-label #f))
+   #:y-label #f
+   #:x-min (- radius-limit)
+   #:x-max radius-limit
+   #:y-min (- radius-limit)
+   #:y-max radius-limit
+   #:aspect-ratio 1
+   #:axes? #f
+   #:cursor-rule? #f))
 
 (define (show-radiation-cut-comparison
          cases

@@ -699,6 +699,8 @@ returns transparent Racket values without printing or opening a window:
 (show-return-loss-sweep sweep)
 (show-smith-chart sweep #:markers? #t #:theme 'light)
 (show-radiation-cut azimuth)
+(show-radiation-cut sphere) ; azimuth cut at 0 degrees elevation, no new solve
+(show-radiation-cut sphere #:cut 'elevation #:azimuth 90)
 (show-radiation-pattern-3d sphere)
 (show-radiation-pattern-opengl sphere #:palette 'magma)
 (show-radiation-pattern-opengl sphere #:view 'polarization)

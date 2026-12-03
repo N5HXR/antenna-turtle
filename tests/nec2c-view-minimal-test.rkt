@@ -32,6 +32,11 @@
 (check-not-false (member '#:azimuth cut-comparison-keywords))
 (check-not-false (member '#:elevation cut-comparison-keywords))
 (check-not-false (member '#:scale cut-comparison-keywords))
+(define-values (_required-cut-keywords cut-keywords)
+  (procedure-keywords show-radiation-cut))
+(check-not-false (member '#:cut cut-keywords))
+(check-not-false (member '#:azimuth cut-keywords))
+(check-not-false (member '#:elevation cut-keywords))
 (define-values (_required-palette-lab-keywords palette-lab-keywords)
   (procedure-keywords show-radiation-palette-lab))
 (check-not-false (member '#:spherical-grid? palette-lab-keywords))
@@ -88,6 +93,20 @@
 (define cut-cases
   (list (radiation-case "reference" cut-grid)
         (radiation-case "comparison" cut-grid)))
+
+;; A full spherical result can be sliced directly; callers need not commission
+;; a second NEC run merely to obtain a conventional 2-D pattern plot.
+(check-equal?
+ (length (radiation-cut-renderers cut-grid))
+ 2)
+(check-equal?
+ (length
+  (radiation-cut-renderers
+   cut-grid #:cut 'elevation #:azimuth 90 #:normalize? #f))
+ 2)
+(check-exn #rx"azimuth.*elevation"
+           (lambda ()
+             (radiation-cut-renderers cut-grid #:cut 'unknown)))
 
 (check-exn #rx"'gain 'polarization"
            (lambda ()

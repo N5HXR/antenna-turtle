@@ -3927,7 +3927,10 @@ accept either a `nec2c-sweep-result` or an `openems-sweep-result`:
 (show-impedance-sweep sweep [#:legend? #f])
 (show-smith-chart sweep [#:markers? #t] [#:theme 'light]
                   [#:combine #f] [#:legend? #f])
-(show-radiation-cut pattern
+(show-radiation-cut pattern-or-grid
+                    [#:cut 'azimuth]
+                    [#:azimuth 0]
+                    [#:elevation 0]
                     [#:component 'total]
                     [#:floor-db -40]
                     [#:normalize? #t]
@@ -4011,6 +4014,12 @@ headless renderer constructors—`vswr-sweep-renderers`,
 `return-loss-sweep-renderers`, `gain-sweep-renderers`,
 `impedance-sweep-renderers`,
 `smith-chart-renderers`,
+`show-radiation-cut` accepts either a one-dimensional pattern from
+`nec2c-azimuth-pattern`/`nec2c-elevation-pattern` or a full
+`nec2c-pattern-grid`.  A grid is sliced without another simulator run; its
+default is the conventional azimuth cut at 0 degrees elevation.  Select an
+elevation cut with `#:cut 'elevation` and set its bearing with `#:azimuth`.
+
 `radiation-cut-renderers`,
 `radiation-cut-comparison-renderers`, and
 `radiation-grid-renderers`—return ordinary Racket Plot renderers for custom
@@ -4027,7 +4036,11 @@ Their complete signatures are:
                        #:theme [(or 'light 'dark) 'light])
 (s-parameter-magnitude-renderers multiport-result)
 (s-parameter-phase-renderers multiport-result)
-(radiation-cut-renderers pattern #:component [component 'total]
+(radiation-cut-renderers pattern-or-grid
+                         #:cut [cut 'azimuth]
+                         #:azimuth [azimuth 0]
+                         #:elevation [elevation 0]
+                         #:component [component 'total]
                          #:floor-db [dB -40]
                          #:normalize? [boolean #t])
 (radiation-grid-renderers grid #:component [component 'total]
