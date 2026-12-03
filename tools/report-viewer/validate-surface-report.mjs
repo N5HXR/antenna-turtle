@@ -6,6 +6,7 @@ import {
   surfaceCharge,
   surfaceCurrent,
 } from "./surface-math.js";
+import { adjacentYeeSample } from "./surface-sampling.js";
 
 const [path, profile = "dipole"] = process.argv.slice(2);
 if (!path || !["dipole", "generic"].includes(profile))
@@ -83,6 +84,8 @@ const sample = (loaded, point) => {
 
 const zero = { real: [0, 0, 0], imaginary: [0, 0, 0] };
 const results = [];
+const samplingOffsets = [];
+let samplingFallbacks = 0;
 for (const hCapture of report.captures.filter(item => item.quantity === "surface-magnetic")) {
   const reconstruction = hCapture.surface_reconstruction;
   const dCapture = report.captures.find(item =>
@@ -100,10 +103,15 @@ for (const hCapture of report.captures.filter(item => item.quantity === "surface
     let normal = normalize(cross(subtract(b, a), subtract(c, a)));
     const solverCenter = transformPoint(report.user_to_solver_transform, center);
     normal = normalize(transformVector(report.user_to_solver_transform, normal));
-    const plus = solverCenter.map((value, index) =>
-      value + reconstruction.sample_offset_m * normal[index]);
-    const minus = solverCenter.map((value, index) =>
-      value - reconstruction.sample_offset_m * normal[index]);
+    const axes = [h.capture.x, h.capture.y, h.capture.z];
+    const plusSample = adjacentYeeSample(
+      axes, solverCenter, normal, 1, reconstruction.sample_offset_m);
+    const minusSample = adjacentYeeSample(
+      axes, solverCenter, normal, -1, reconstruction.sample_offset_m);
+    const plus = plusSample.point;
+    const minus = minusSample.point;
+    samplingOffsets.push(plusSample.offset, minusSample.offset);
+    samplingFallbacks += Number(!plusSample.adaptive) + Number(!minusSample.adaptive);
     let hOut = sample(h, plus), hIn = sample(h, minus);
     let dOut = sample(d, plus), dIn = sample(d, minus);
     if (!reconstruction.two_sided
@@ -117,8 +125,15 @@ for (const hCapture of report.captures.filter(item => item.quantity === "surface
       reconstruction.two_sided ? hIn : zero);
     const charge = surfaceCharge(normal, dOut,
       reconstruction.two_sided ? dIn : zero);
-    results.push({ center, current: complexVectorMagnitude(current),
-      charge: Math.hypot(charge.real, charge.imaginary) });
+    const normalAxis = normal.map(Math.abs).indexOf(Math.max(...normal.map(Math.abs)));
+    results.push({
+      center,
+      geometryIndex: reconstruction.geometry_index,
+      normalAxis,
+      planeCoordinate: solverCenter[normalAxis],
+      current: complexVectorMagnitude(current),
+      charge: Math.hypot(charge.real, charge.imaginary),
+    });
   }
 }
 
@@ -127,7 +142,33 @@ assert.ok(results.every(item => Number.isFinite(item.current) && Number.isFinite
 const maximumCurrent = Math.max(...results.map(item => item.current));
 const maximumCharge = Math.max(...results.map(item => item.charge));
 assert.ok(maximumCurrent > 0 && maximumCharge > 0);
-const summary = { triangles: results.length, maximumCurrent, maximumCharge };
+const summary = {
+  triangles: results.length,
+  maximumCurrent,
+  maximumCharge,
+  samplingMinimum: Math.min(...samplingOffsets),
+  samplingMaximum: Math.max(...samplingOffsets),
+  samplingFallbacks,
+};
+if (profile === "generic") {
+  const planeGroups = new Map();
+  for (const result of results) {
+    const coordinate = Math.round(result.planeCoordinate * 1e9) / 1e9;
+    const key = `${result.geometryIndex}:${result.normalAxis}:${coordinate}`;
+    if (!planeGroups.has(key)) planeGroups.set(key, []);
+    planeGroups.get(key).push(result.current);
+  }
+  summary.surfacePlanes = [...planeGroups].map(([key, currents]) => {
+    const [geometryIndex, normalAxis, coordinate] = key.split(":").map(Number);
+    return {
+      geometryIndex,
+      axis: "xyz"[normalAxis],
+      coordinate,
+      averageCurrent: currents.reduce((sum, value) => sum + value, 0) / currents.length,
+      maximumCurrent: Math.max(...currents),
+    };
+  });
+}
 if (profile === "dipole") {
   const axial = results.map(item => Math.abs(item.center[2]));
   const maximumAxial = Math.max(...axial);

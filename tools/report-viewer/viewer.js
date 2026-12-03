@@ -14,6 +14,18 @@ import { marchingTetrahedra } from "./isosurface.js";
 import { createPlotWorkspace } from "./plot-workspace.js";
 import { startNec2cReport } from "./nec2c-report.js";
 import { installReportSideRail } from "./side-rail.js";
+import {
+  resolveCurrentReference,
+  scaleCurrentMagnitude,
+  scaleSignedCurrent,
+} from "./current-scale.js";
+import {
+  conductorSurfaceSide,
+  createMetalDepthMask,
+  setModelVisibility,
+} from "./depth-mask.js";
+import { tessellateAxisAlignedTriangle } from "./surface-tessellation.js";
+import { adjacentYeeSample } from "./surface-sampling.js";
 
 async function main() {
 const data = JSON.parse(document.getElementById("antenna-turtle-report-data").textContent);
@@ -43,8 +55,9 @@ key.position.set(2, -3, 4);
 scene.add(key);
 
 const modelGroup = new THREE.Group();
+const metalDepthGroup = new THREE.Group();
 const fieldGroup = new THREE.Group();
-scene.add(modelGroup, fieldGroup);
+scene.add(metalDepthGroup, modelGroup, fieldGroup);
 
 function base64Bytes(encoded) {
   const raw = atob(encoded);
@@ -105,6 +118,7 @@ for (const item of data.geometry) {
   mesh.renderOrder = item.metal ? 1 : 0;
   mesh.name = item.name;
   modelGroup.add(mesh);
+  if (item.metal) metalDepthGroup.add(createMetalDepthMask(geometry, item.name));
   reportGeometry.set(item.index, { item, mesh });
   geometry.computeBoundingBox();
   worldBounds.union(geometry.boundingBox);
@@ -164,8 +178,11 @@ let displayObject = null;
 let currentOverlay = null;
 let currentMode = "magnitude";
 let currentMap = "auto";
+let currentSurfaceDetail = "smooth";
 let currentScale = "log";
 let currentLogFloor = -40;
+let currentReferenceMode = "auto";
+let currentFixedReference = 1;
 let fieldQuantity = "electric";
 let fieldMode = "tangent-instantaneous";
 let fieldRange = "slice";
@@ -228,6 +245,8 @@ reportStyle.textContent = `
   .legend-bar { height:10px; border:1px solid #29e9ff88; border-radius:2px }
   .legend-labels { display:flex; justify-content:space-between; grid-column:1 }
   .legend-units { color:#fff45c; grid-column:2; grid-row:1 / span 2 }
+  #current-fixed-reference { width:92px }
+  #current-reference-units { color:#fff45c;font-size:10px }
   :root { --report-side-rail:clamp(156px,34vw,360px) }
   body.report-side-rail header { z-index:12;top:10px;left:auto;right:12px;
     width:calc(var(--report-side-rail) - 24px);max-width:none }
@@ -318,9 +337,28 @@ currentMapRow.id = "current-map-row";
 currentMapRow.className = "row";
 currentMapRow.innerHTML = `<label for="current-map">CURRENT MAP</label>
   <select id="current-map"><option value="auto">auto</option><option value="transport">transport current</option><option value="surface">surface density</option></select>`;
+const currentSurfaceRow = document.createElement("div");
+currentSurfaceRow.id = "current-surface-row";
+currentSurfaceRow.className = "row";
+currentSurfaceRow.innerHTML = `<label for="current-surface-detail">SURFACE DETAIL</label>
+  <select id="current-surface-detail"><option value="smooth">capture grid · smooth</option><option value="cells">capture grid · cells</option></select>`;
+const currentReferenceRow = document.createElement("div");
+currentReferenceRow.id = "current-reference-row";
+currentReferenceRow.className = "row";
+currentReferenceRow.innerHTML = `<label for="current-reference">0 dB REF</label>
+  <select id="current-reference"><option value="auto">layer maximum</option><option value="fixed">fixed</option></select>
+  <input id="current-fixed-reference" type="number" min="1e-15" step="any" value="1" hidden
+    aria-label="fixed surface-current reference">
+  <span id="current-reference-units"></span>`;
 document.getElementById("current-mode-row").after(currentMapRow);
-currentMapRow.after(currentScaleRow);
+currentMapRow.after(currentSurfaceRow);
+currentSurfaceRow.after(currentReferenceRow);
+currentReferenceRow.after(currentScaleRow);
 currentScaleRow.after(currentLegend);
+currentReferenceMode = document.getElementById("current-reference").value;
+const restoredCurrentReference = Number(document.getElementById("current-fixed-reference").value);
+if (Number.isFinite(restoredCurrentReference) && restoredCurrentReference > 0)
+  currentFixedReference = restoredCurrentReference;
 const currentOverlayLabel = document.createElement("label");
 currentOverlayLabel.hidden = true;
 currentOverlayLabel.innerHTML = `<input id="current-overlay" type="checkbox"> CURRENT`;
@@ -484,6 +522,8 @@ async function createCurrentGroup(layer) {
       throw new Error("Surface-current shell is missing geometry or electric-flux data");
     return buildSurfaceHeatmap(geometry, magnetic, electricFlux, reconstruction);
   });
+  const surfaceSamplingOffsets = surfaceItems.flatMap(item =>
+    [item.samplingMinimum, item.samplingMaximum].filter(Number.isFinite));
   const items = [...planarItems, ...surfaceItems];
   const maxima = {
     transport: { current: 0, charge: 0, units: "A/m" },
@@ -491,14 +531,15 @@ async function createCurrentGroup(layer) {
   };
   for (const item of items) {
     if (item.kind === "surface-current-heatmap") {
-      for (const node of item.nodes) {
-        const current = complexVectorMagnitude(node.current);
-        const charge = Math.hypot(node.charge.real, node.charge.imaginary);
-        maxima.transport.current = Math.max(maxima.transport.current, current);
-        maxima.surface.current = Math.max(maxima.surface.current, current);
-        maxima.transport.charge = Math.max(maxima.transport.charge, charge);
-        maxima.surface.charge = Math.max(maxima.surface.charge, charge);
-      }
+      for (const nodes of [item.smoothNodes, item.cellNodes])
+        for (const node of nodes) {
+          const current = complexVectorMagnitude(node.current);
+          const charge = Math.hypot(node.charge.real, node.charge.imaginary);
+          maxima.transport.current = Math.max(maxima.transport.current, current);
+          maxima.surface.current = Math.max(maxima.surface.current, current);
+          maxima.transport.charge = Math.max(maxima.transport.charge, charge);
+          maxima.surface.charge = Math.max(maxima.surface.charge, charge);
+        }
     } else {
       for (const node of item.nodes.values())
         maxima.transport.current = Math.max(maxima.transport.current,
@@ -530,6 +571,12 @@ async function createCurrentGroup(layer) {
     autoCurrentMap: planarItems.some(item => item.broadSheet) ? "surface" : "transport",
     hasPlanarItems: planarItems.length > 0,
     hasSurfaceItems: surfaceItems.length > 0,
+    surfaceSamplingMinimum: surfaceSamplingOffsets.length
+      ? Math.min(...surfaceSamplingOffsets) : undefined,
+    surfaceSamplingMaximum: surfaceSamplingOffsets.length
+      ? Math.max(...surfaceSamplingOffsets) : undefined,
+    surfaceSamplingFallbacks: surfaceItems.reduce(
+      (sum, item) => sum + item.fallbackSamples, 0),
   };
   setCurrentMapForGroup(group);
   return group;
@@ -578,6 +625,8 @@ async function loadCapture(index) {
   const modeRow = document.getElementById("current-mode-row");
   modeRow.hidden = active.kind !== "current-group";
   currentMapRow.hidden = active.kind !== "current-group" || !active.hasPlanarItems;
+  currentSurfaceRow.hidden = active.kind !== "current-group" || !active.hasSurfaceItems;
+  currentReferenceRow.hidden = active.kind !== "current-group";
   currentScaleRow.hidden = active.kind !== "current-group";
   const directionOption = document.querySelector("#current-mode option[value=direction]");
   directionOption.textContent = active.kind === "current-group" && active.hasSurfaceItems
@@ -592,6 +641,7 @@ async function loadCapture(index) {
   if (active.kind === "field-slice"
       && document.getElementById("current-overlay").checked)
     await showCurrentOverlay();
+  syncModelVisibility();
   updateCapture();
 }
 
@@ -1089,85 +1139,100 @@ function fieldPhasorAtPoint(loaded, point) {
 
 function buildSurfaceHeatmap(geometryItem, magnetic, electricFlux, reconstruction) {
   const source = geometryItem.mesh.geometry.attributes.position.array;
-  const tolerance = Math.max(diagonal * 1e-8, 1e-12);
-  const keyFor = (x, y, z) => [x, y, z]
-    .map(value => Math.round(value / tolerance)).join(":");
-  const normalSums = new Map();
-  for (let offset = 0; offset < source.length; offset += 9) {
-    const a = new THREE.Vector3(source[offset], source[offset + 1], source[offset + 2]);
-    const b = new THREE.Vector3(source[offset + 3], source[offset + 4], source[offset + 5]);
-    const c = new THREE.Vector3(source[offset + 6], source[offset + 7], source[offset + 8]);
-    const face = b.clone().sub(a).cross(c.clone().sub(a));
-    if (face.lengthSq() === 0) continue;
-    for (const point of [a, b, c]) {
-      const key = keyFor(point.x, point.y, point.z);
-      if (!normalSums.has(key)) normalSums.set(key, new THREE.Vector3());
-      normalSums.get(key).add(face);
-    }
-  }
-  for (const normal of normalSums.values()) normal.normalize();
+  const coordinates = [magnetic.capture.x, magnetic.capture.y, magnetic.capture.z];
+  const coordinateExtent = Math.max(...coordinates.map(axis =>
+    axis.length ? Math.abs(axis.at(-1) - axis[0]) : 0), 1e-12);
+  const tolerance = Math.max(coordinateExtent * 1e-9, 1e-12);
+  const fallbackOffset = reconstruction.sample_offset_m;
+  const samplingOffsets = [];
+  let fallbackSamples = 0;
   const nodeCache = new Map();
-  const nodes = [];
-  const positions = new Float32Array(source.length);
-  const colors = new Float32Array(source.length);
-  const offsetDistance = reconstruction.sample_offset_m;
-  for (let vertex = 0; vertex < source.length / 3; ++vertex) {
-    const base = vertex * 3;
-    const point = [source[base], source[base + 1], source[base + 2]];
-    const key = keyFor(...point);
-    const userNormal = normalSums.get(key) || new THREE.Vector3(0, 0, 1);
-    let node = nodeCache.get(key);
-    if (!node) {
-      const solverPoint = transformPoint(data.user_to_solver_transform, ...point);
-      let solverNormal = new THREE.Vector3(...transformVector(
-        data.user_to_solver_transform, userNormal.x, userNormal.y, userNormal.z)).normalize();
-      const plusPoint = solverPoint.map((value, index) =>
-        value + offsetDistance * solverNormal.getComponent(index));
-      const minusPoint = solverPoint.map((value, index) =>
-        value - offsetDistance * solverNormal.getComponent(index));
-      let hPlus = fieldPhasorAtPoint(magnetic, plusPoint);
-      let hMinus = fieldPhasorAtPoint(magnetic, minusPoint);
-      let dPlus = fieldPhasorAtPoint(electricFlux, plusPoint);
-      let dMinus = fieldPhasorAtPoint(electricFlux, minusPoint);
-      if (!reconstruction.two_sided
-          && complexVectorMagnitude(hMinus) + complexVectorMagnitude(dMinus)
-            > complexVectorMagnitude(hPlus) + complexVectorMagnitude(dPlus)) {
-        [hPlus, hMinus] = [hMinus, hPlus];
-        [dPlus, dMinus] = [dMinus, dPlus];
-        solverNormal.multiplyScalar(-1);
-      }
-      const insideH = reconstruction.two_sided ? hMinus
-        : { real: [0, 0, 0], imaginary: [0, 0, 0] };
-      const insideD = reconstruction.two_sided ? dMinus
-        : { real: [0, 0, 0], imaginary: [0, 0, 0] };
-      const currentSolver = surfaceCurrent(solverNormal.toArray(), hPlus, insideH);
-      const current = {
+  const nodeFor = (point, normal) => {
+    const key = [
+      ...point.map(value => Math.round(value / tolerance)),
+      ...normal.toArray().map(value => Math.round(value * 1e6)),
+    ].join(":");
+    if (nodeCache.has(key)) return nodeCache.get(key);
+    let samplingNormal = normal.clone();
+    const normalArray = samplingNormal.toArray();
+    const plusSample = adjacentYeeSample(
+      coordinates, point, normalArray, 1, fallbackOffset, tolerance);
+    const minusSample = adjacentYeeSample(
+      coordinates, point, normalArray, -1, fallbackOffset, tolerance);
+    const plusPoint = plusSample.point;
+    const minusPoint = minusSample.point;
+    samplingOffsets.push(plusSample.offset, minusSample.offset);
+    fallbackSamples += Number(!plusSample.adaptive) + Number(!minusSample.adaptive);
+    let hPlus = fieldPhasorAtPoint(magnetic, plusPoint);
+    let hMinus = fieldPhasorAtPoint(magnetic, minusPoint);
+    let dPlus = fieldPhasorAtPoint(electricFlux, plusPoint);
+    let dMinus = fieldPhasorAtPoint(electricFlux, minusPoint);
+    if (!reconstruction.two_sided
+        && complexVectorMagnitude(hMinus) + complexVectorMagnitude(dMinus)
+          > complexVectorMagnitude(hPlus) + complexVectorMagnitude(dPlus)) {
+      [hPlus, hMinus] = [hMinus, hPlus];
+      [dPlus, dMinus] = [dMinus, dPlus];
+      samplingNormal.multiplyScalar(-1);
+    }
+    const insideH = reconstruction.two_sided ? hMinus
+      : { real: [0, 0, 0], imaginary: [0, 0, 0] };
+    const insideD = reconstruction.two_sided ? dMinus
+      : { real: [0, 0, 0], imaginary: [0, 0, 0] };
+    const currentSolver = surfaceCurrent(samplingNormal.toArray(), hPlus, insideH);
+    const node = {
+      current: {
         real: transformVector(data.solver_to_user_transform, ...currentSolver.real),
         imaginary: transformVector(data.solver_to_user_transform, ...currentSolver.imaginary),
-      };
-      node = {
-        current,
-        charge: surfaceCharge(solverNormal.toArray(), dPlus, insideD),
-      };
-      nodeCache.set(key, node);
+      },
+      charge: surfaceCharge(samplingNormal.toArray(), dPlus, insideD),
+    };
+    nodeCache.set(key, node);
+    return node;
+  };
+  const positionValues = [];
+  const smoothNodes = [];
+  const cellNodes = [];
+  for (let offset = 0; offset < source.length; offset += 9) {
+    const userTriangle = [0, 3, 6].map(delta => [
+      source[offset + delta], source[offset + delta + 1], source[offset + delta + 2],
+    ]);
+    const a = new THREE.Vector3(...userTriangle[0]);
+    const b = new THREE.Vector3(...userTriangle[1]);
+    const c = new THREE.Vector3(...userTriangle[2]);
+    const userNormal = b.clone().sub(a).cross(c.clone().sub(a));
+    if (userNormal.lengthSq() === 0) continue;
+    userNormal.normalize();
+    const solverNormal = new THREE.Vector3(...transformVector(
+      data.user_to_solver_transform, ...userNormal.toArray())).normalize();
+    const solverTriangle = userTriangle.map(point =>
+      transformPoint(data.user_to_solver_transform, ...point));
+    const tessellation = tessellateAxisAlignedTriangle(
+      solverTriangle, coordinates, tolerance);
+    const triangles = tessellation?.triangles.length ? tessellation.triangles : [{
+      points: solverTriangle,
+      samplePoint: [0, 1, 2].map(axis =>
+        solverTriangle.reduce((sum, point) => sum + point[axis], 0) / 3),
+    }];
+    for (const triangle of triangles) {
+      const cellNode = nodeFor(triangle.samplePoint, solverNormal);
+      for (const point of triangle.points) {
+        positionValues.push(...transformPoint(data.solver_to_user_transform, ...point));
+        smoothNodes.push(nodeFor(point, solverNormal));
+        cellNodes.push(cellNode);
+      }
     }
-    nodes.push(node);
-    // Keep the scalar surface on the source triangulation.  Moving vertices
-    // along their averaged normals visibly inflated narrow solids and opened
-    // seams at sharp edges.  The material's polygon offset below resolves the
-    // coplanar depth conflict without changing the displayed geometry.
-    positions[base] = point[0];
-    positions[base + 1] = point[1];
-    positions[base + 2] = point[2];
   }
+  const positions = new Float32Array(positionValues);
+  const colors = new Float32Array(positionValues.length);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
   const material = new THREE.MeshBasicMaterial({
-    vertexColors: true, side: THREE.DoubleSide, transparent: true,
+    vertexColors: true,
+    side: conductorSurfaceSide(geometryItem.item.form, source),
+    transparent: true,
     opacity: 1, depthWrite: false, depthFunc: THREE.LessEqualDepth,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
   });
   const object = new THREE.Mesh(geometry, material);
   // All model materials are transparent.  Force the scalar surface to render
@@ -1177,9 +1242,13 @@ function buildSurfaceHeatmap(geometryItem, magnetic, electricFlux, reconstructio
   return {
     kind: "surface-current-heatmap",
     object,
-    cells: Array.from({ length: source.length / 9 }),
-    nodes, colors, currentMaximum: 0, chargeMaximum: 0,
+    cells: Array.from({ length: positions.length / 9 }),
+    nodes: smoothNodes, smoothNodes, cellNodes,
+    colors, currentMaximum: 0, chargeMaximum: 0,
     reconstruction,
+    samplingMinimum: Math.min(...samplingOffsets),
+    samplingMaximum: Math.max(...samplingOffsets),
+    fallbackSamples,
   };
 }
 
@@ -1388,12 +1457,12 @@ function updateCurrentLegend() {
     bar.style.background = "linear-gradient(90deg,#0c14b4,#0064ff,#00e6ff,#00ee5f,#ebff12,#ffc012,#ff3a12,#ff14cd)";
     low.textContent = currentScale === "log" ? `${currentLogFloor} dB` : "0";
     middle.textContent = "";
-    high.textContent = engineering(active.items[0].currentMaximum);
+    high.textContent = engineering(active.items[0].currentReference);
     units.textContent = active.currentUnits;
   } else {
     bar.style.background = "linear-gradient(90deg,#00e6ff,#11162c 50%,#fff45c)";
     const maximum = currentMode === "charge"
-      ? active.items[0].chargeMaximum : active.items[0].currentMaximum;
+      ? active.items[0].chargeMaximum : active.items[0].currentReference;
     low.textContent = currentScale === "log"
       ? `−${engineering(maximum)} (${currentLogFloor} dB)`
       : `−${engineering(maximum)}`;
@@ -1410,11 +1479,31 @@ function setCurrentMapForGroup(group) {
   group.resolvedCurrentMap = map;
   group.currentUnits = map === "surface" && group.hasPlanarItems && group.hasSurfaceItems
     ? "A/m² sheets · A/m solids" : selected.units;
+  group.mixedCurrentUnits = map === "surface" && group.hasPlanarItems && group.hasSurfaceItems;
+  const reference = resolveCurrentReference(
+    currentReferenceMode, currentFixedReference, selected.current, group.mixedCurrentUnits);
   for (const item of group.items) {
     item.currentMap = map;
     item.currentMaximum = selected.current;
+    item.currentReference = reference;
     item.chargeMaximum = selected.charge;
   }
+}
+
+function updateCurrentReferenceControls(group) {
+  const select = document.getElementById("current-reference");
+  const fixed = document.getElementById("current-fixed-reference");
+  const units = document.getElementById("current-reference-units");
+  const fixedOption = select.querySelector("option[value=fixed]");
+  const relevant = currentMode !== "charge";
+  currentReferenceRow.hidden = !relevant;
+  fixedOption.disabled = group.mixedCurrentUnits;
+  if (group.mixedCurrentUnits && currentReferenceMode === "fixed") {
+    currentReferenceMode = "auto";
+    select.value = "auto";
+  }
+  fixed.hidden = currentReferenceMode !== "fixed";
+  units.textContent = group.mixedCurrentUnits ? "mixed units; automatic only" : group.currentUnits;
 }
 
 function currentDetail() {
@@ -1422,19 +1511,30 @@ function currentDetail() {
   const map = active.hasPlanarItems
     ? ` · ${active.resolvedCurrentMap === "surface" ? "local Yee-cell surface density" : "width-integrated transport current"}`
     : "";
+  const surfaceDetail = active.hasSurfaceItems
+    ? ` · retained capture grid (${currentSurfaceDetail})`
+      + ` · adjacent-Yee sampling ${engineering(active.surfaceSamplingMinimum)}`
+      + `–${engineering(active.surfaceSamplingMaximum)} m`
+      + (active.surfaceSamplingFallbacks
+        ? ` (${active.surfaceSamplingFallbacks} boundary fallbacks)` : "")
+    : "";
   if (currentMode === "magnitude")
-    return `${base}${map} · |surface current phasor| · phase-independent · ${currentScale}`
-      + `${currentScale === "log" ? ` (${currentLogFloor} dB floor)` : ""} · ${active.currentUnits}`;
+    return `${base}${map}${surfaceDetail} · |surface current phasor| · phase-independent · ${currentScale}`
+      + `${currentScale === "log" ? ` (${currentLogFloor} dB floor)` : ""}`
+      + ` · 0 dB = ${engineering(active.items[0].currentReference)} ${active.currentUnits}`;
   if (currentMode === "direction") {
     if (active.hasSurfaceItems)
-      return `${base}${map} · instantaneous |surface current| on triangulated conductors; signed longitudinal current on sheets · ${currentScale} · ${active.currentUnits}`;
+      return `${base}${map}${surfaceDetail} · instantaneous |surface current| on conductors; signed longitudinal current on sheets · ${currentScale}`
+        + ` · 0 dB = ${engineering(active.items[0].currentReference)} ${active.currentUnits}`;
     const axes = [...new Set(active.items.map(item => "xyz"[item.dominantComponent]))];
-    return `${base}${map} · signed current direction (${axes.map(axis => `J${axis}`).join("/")}) · bipolar γ1.5 · animated · ${active.currentUnits}`;
+    return `${base}${map} · signed current direction (${axes.map(axis => `J${axis}`).join("/")}) · bipolar γ1.5 · animated`
+      + ` · 0 dB = ${engineering(active.items[0].currentReference)} ${active.currentUnits}`;
   }
   if (currentMode === "combined")
-    return `${base}${map} · combined instantaneous surface view: charge polarity controls hue; current magnitude adds white highlight · ${currentScale}`
-      + `${currentScale === "log" ? ` (${currentLogFloor} dB floor)` : ""} · animated`;
-  return `${base}${map} · free surface charge (normal D jump) · bipolar ${currentScale}`
+    return `${base}${map}${surfaceDetail} · combined instantaneous surface view: charge polarity controls hue; current magnitude adds white highlight · ${currentScale}`
+      + `${currentScale === "log" ? ` (${currentLogFloor} dB floor)` : ""} · animated`
+      + ` · current 0 dB = ${engineering(active.items[0].currentReference)} ${active.currentUnits}`;
+  return `${base}${map}${surfaceDetail} · free surface charge (normal D jump) · bipolar ${currentScale}`
     + `${currentScale === "log" ? ` (${currentLogFloor} dB floor)` : ""} · animated · C/m²`;
 }
 
@@ -1444,6 +1544,7 @@ function updateCapture() {
   slicePositionControl.value = String(Math.round(slicePosition * 1000));
   if (active.kind === "current-group") {
     setCurrentMapForGroup(active);
+    updateCurrentReferenceControls(active);
     for (const item of active.items) updateCurrentHeatmap(item);
   } else updateFieldDisplay();
   updateCurrentLegend();
@@ -1559,34 +1660,26 @@ function integratedAveragePower() {
   return watts;
 }
 
-function currentScaledMagnitude(value, maximum) {
-  const normalized = value / Math.max(maximum, Number.EPSILON);
-  if (currentScale === "linear") return Math.max(0, Math.min(1, normalized));
-  const decibels = 20 * Math.log10(Math.max(normalized, Number.EPSILON));
-  return Math.max(0, Math.min(1,
-    (decibels - currentLogFloor) / -currentLogFloor));
+function currentScaledMagnitude(value, reference) {
+  return scaleCurrentMagnitude(value, reference, currentScale, currentLogFloor);
 }
 
-function currentScaledSigned(value, maximum) {
-  const normalized = value / Math.max(maximum, Number.EPSILON);
-  if (currentScale === "linear") return Math.max(-1, Math.min(1, normalized));
-  const sign = Math.sign(normalized);
-  const decibels = 20 * Math.log10(Math.max(Math.abs(normalized), Number.EPSILON));
-  return sign * Math.max(0, Math.min(1,
-    (decibels - currentLogFloor) / -currentLogFloor));
+function currentScaledSigned(value, reference) {
+  return scaleSignedCurrent(value, reference, currentScale, currentLogFloor);
 }
 
 function updateSurfaceHeatmap(item, cosine, sine) {
-  for (let vertex = 0; vertex < item.nodes.length; ++vertex) {
-    const node = item.nodes[vertex];
+  const nodes = currentSurfaceDetail === "cells" ? item.cellNodes : item.smoothNodes;
+  for (let vertex = 0; vertex < nodes.length; ++vertex) {
+    const node = nodes[vertex];
     let color;
     if (currentMode === "magnitude") {
       color = magnitudeCurrentRamp(currentScaledMagnitude(
-        complexVectorMagnitude(node.current), item.currentMaximum));
+        complexVectorMagnitude(node.current), item.currentReference));
     } else if (currentMode === "direction") {
       const instantaneous = instantaneousVector(node.current, Math.atan2(sine, cosine));
       color = magnitudeCurrentRamp(currentScaledMagnitude(
-        Math.hypot(...instantaneous), item.currentMaximum));
+        Math.hypot(...instantaneous), item.currentReference));
     } else if (currentMode === "charge") {
       const charge = node.charge.real * cosine - node.charge.imaginary * sine;
       color = signedCurrentRamp(currentScaledSigned(charge, item.chargeMaximum));
@@ -1595,7 +1688,7 @@ function updateSurfaceHeatmap(item, cosine, sine) {
       const instantaneous = instantaneousVector(node.current, Math.atan2(sine, cosine));
       color = combinedCurrentRamp(
         currentScaledSigned(charge, item.chargeMaximum),
-        currentScaledMagnitude(Math.hypot(...instantaneous), item.currentMaximum));
+        currentScaledMagnitude(Math.hypot(...instantaneous), item.currentReference));
     }
     item.colors.set([color.r, color.g, color.b], vertex * 3);
   }
@@ -1632,14 +1725,14 @@ function updateCurrentHeatmap(item) {
       if (currentMode === "magnitude") {
         color = magnitudeCurrentRamp(
           currentScaledMagnitude(Math.hypot(node.real, node.imaginary),
-            item.currentMaximum));
+            item.currentReference));
       } else if (currentMode === "direction") {
         const signedCurrent = node.real * cosine - node.imaginary * sine;
         color = item.mixedSurfaceGroup
           ? magnitudeCurrentRamp(currentScaledMagnitude(
-            Math.abs(signedCurrent), item.currentMaximum))
+            Math.abs(signedCurrent), item.currentReference))
           : signedCurrentRamp(
-            currentScaledSigned(signedCurrent, item.currentMaximum));
+            currentScaledSigned(signedCurrent, item.currentReference));
       } else if (currentMode === "charge") {
         const charge = planarChargeNode(item, displayCell, vertex);
         const signedCharge = charge.real * cosine - charge.imaginary * sine;
@@ -1651,7 +1744,7 @@ function updateCurrentHeatmap(item) {
         const signedCurrent = node.real * cosine - node.imaginary * sine;
         color = combinedCurrentRamp(
           currentScaledSigned(signedCharge, item.chargeMaximum),
-          currentScaledMagnitude(Math.abs(signedCurrent), item.currentMaximum));
+          currentScaledMagnitude(Math.abs(signedCurrent), item.currentReference));
       }
       item.colors.set([color.r, color.g, color.b], colorOffset + vertex * 3);
     }
@@ -2195,6 +2288,20 @@ document.getElementById("current-map").addEventListener("change", event => {
   currentMap = event.target.value;
   updateCapture();
 });
+document.getElementById("current-surface-detail").addEventListener("change", event => {
+  currentSurfaceDetail = event.target.value;
+  updateCapture();
+});
+document.getElementById("current-reference").addEventListener("change", event => {
+  currentReferenceMode = event.target.value;
+  document.getElementById("current-fixed-reference").hidden = currentReferenceMode !== "fixed";
+  updateCapture();
+});
+document.getElementById("current-fixed-reference").addEventListener("input", event => {
+  const requested = Number(event.target.value);
+  if (Number.isFinite(requested) && requested > 0) currentFixedReference = requested;
+  updateCapture();
+});
 document.getElementById("current-scale").addEventListener("change", event => {
   currentScale = event.target.value;
   document.getElementById("current-log-floor").disabled = currentScale !== "log";
@@ -2254,11 +2361,13 @@ document.getElementById("pml-visible").addEventListener("change", () => updateCa
 document.getElementById("current-overlay").addEventListener("change", async event => {
   if (event.target.checked) {
     await showCurrentOverlay();
+    syncModelVisibility();
     updateCapture();
   } else if (currentOverlay) {
     fieldGroup.remove(currentOverlay.object);
     disposeDisplay(currentOverlay.object);
     currentOverlay = null;
+    syncModelVisibility();
   }
 });
 document.getElementById("play").addEventListener("click", event => {
@@ -2275,7 +2384,17 @@ document.getElementById("speed").addEventListener("input", event => {
   speed = Number(event.target.value);
   document.getElementById("speed-value").textContent = `${speed.toFixed(2)}×`;
 });
-document.getElementById("model-visible").addEventListener("change", event => modelGroup.visible = event.target.checked);
+const modelVisibleControl = document.getElementById("model-visible");
+const modelVisibleLabel = modelVisibleControl.closest("label");
+function syncModelVisibility() {
+  const currentSurfaceVisible = active?.kind === "current-group" || Boolean(currentOverlay);
+  setModelVisibility(
+    modelGroup, metalDepthGroup, modelVisibleControl.checked, currentSurfaceVisible);
+  if (modelVisibleLabel?.lastChild)
+    modelVisibleLabel.lastChild.textContent = currentSurfaceVisible ? " OCCLUSION" : " MODEL";
+}
+syncModelVisibility();
+modelVisibleControl.addEventListener("change", syncModelVisibility);
 document.getElementById("field-visible").addEventListener("change", event => fieldGroup.visible = event.target.checked);
 
 function resize() {

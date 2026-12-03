@@ -13,6 +13,25 @@ Every reported port provides Smith, S11 magnitude, positive return-loss, VSWR,
 and resistance/reactance plots. Multiport reports additionally provide the
 complete S-parameter matrix sweep.
 
+OpenEMS conductor-current layers can use either their automatic layer maximum
+or a fixed physical 0 dB reference. Applying the same fixed reference and dB
+floor to two reports gives them directly comparable current colors. Fixed
+reference is intentionally unavailable when one layer mixes incompatible
+current units.
+
+Current layers replace the ordinary visible model polygons. Their `OCCLUSION`
+control retains a colorless metal depth pass so hidden current surfaces cannot
+leak through conductor walls; disabling it intentionally restores the full
+internal-current X-ray view. Closed solids also cull their winding-defined
+inner-facing side, while open or hollow surface conductors remain two-sided.
+
+Axis-aligned solid-conductor faces are retessellated on the retained shell
+capture coordinates. `SURFACE DETAIL` can show those samples with smooth
+interpolation or as discrete cells, avoiding a misleading single gradient over
+long CAD triangles. The displayed cells reflect the report's retained capture
+grid (and its sample budget), not necessarily every openEMS Yee cell. Oblique
+faces fall back to their source triangulation.
+
 Rebuild with `npm install && npm run build`. The dependency versions are pinned
 in `package.json`; the checked-in bundle is a runtime asset, not a generated
 simulation report. Three.js is MIT licensed; its license is retained beside the

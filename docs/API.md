@@ -2307,6 +2307,33 @@ lateral return-current structure on PCB ground planes. `auto` selects surface
 density for the whole planar group when any conductor is a broad sheet and
 otherwise selects transport current, keeping normalization and units
 consistent within the displayed group. No additional solver capture is needed.
+The `0 dB REF` control normally uses the selected layer's current maximum. Set
+it to `fixed` and enter a positive physical value to give separate reports the
+same current color reference. The input's displayed unit follows the current
+map: conductor-face surface current is A/m, planar-sheet surface density is
+A/m², and width-integrated transport current is A/m. Fixed reference is
+disabled for a layer that mixes incompatible units. Values above the selected
+reference saturate at the top color; the logarithmic floor remains relative to
+that 0 dB value.
+When a current layer is active, its colored surface replaces the ordinary model
+polygons instead of being drawn over them. The `MODEL` checkbox is relabeled
+`OCCLUSION`: while enabled, a colorless metal depth pass hides current surfaces
+behind the nearest conductor wall; disabling it intentionally reveals all
+captured internal conductor surfaces as an X-ray view. Closed `solid` bodies
+also use their signed triangle winding to render only the outward-facing side.
+Open and hollow `surface` conductors remain two-sided because currents on their
+inner walls can be physically meaningful. On field layers without a current
+overlay, the control returns to its normal `MODEL` behavior.
+For axis-aligned triangulated conductor faces, the viewer subdivides the source
+triangles at every retained shell-capture grid coordinate instead of stretching
+a few vertex colors across the original CAD triangles. `SURFACE DETAIL` selects
+either interpolation across that denser mesh (`capture grid · smooth`) or a
+piecewise-constant view of the retained cells (`capture grid · cells`). The cell
+view is useful for judging whether a narrow gap or rapid current transition is
+actually resolved. This is the retained report-capture grid, which may have
+been reduced by `#:max-samples`; it is not necessarily every Yee cell in the
+solver. Oblique faces that do not align with a capture-grid plane retain their
+source triangulation.
 Triangulated conductor surfaces additionally offer a combined exploratory mode:
 instantaneous charge polarity controls hue while instantaneous current
 magnitude adds a neutral white highlight. The two quantities retain independent
