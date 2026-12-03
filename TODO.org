@@ -139,6 +139,73 @@ before reporting the true numerical power-balance residual; currently that
 physical absorption is incorrectly folded into ~Unaccounted / integration
 error~.
 
+* TODO Add a persistent experiment database and exact simulation memoization
+Use a project-local SQLite database to retain expensive solver evaluations,
+their canonical inputs, raw measurements, provenance, and links to large
+artifacts.  The cacheable boundary is limited to ~nec2c-*~ and ~openems-*~
+operations that actually commission a solver run; postprocessing and plotting
+remain cheap, derived operations over stored results.
+
+Build a deterministic canonical serialization of every simulation-affecting
+input, including geometry, materials, feeds, solver identity/version, engine
+settings, frequencies, requested solver products, and numerical profile.  Hash
+that serialization as the exact run key.  Equivalent models constructed in a
+different order need not deduplicate in the first revision; a false cache miss
+costs time, while a false hit would invalidate the experiment.  Never reuse a
+failed, interrupted, incomplete, or version-incompatible evaluation.
+
+Use the Racket ~deta~ library over SQLite for schemas and the ordinary query
+path.  Provide concise domain queries such as ~(db-query 'current-trace)~ for
+common measurement selection, plus a documented read-oriented Deta escape
+hatch for users who want recognizable ~from~, ~join~, ~where~, projection, and
+ordering operations.  Raw SQL may remain the final escape hatch; the cache's
+exact run-key lookup is internal and separate from analytical queries.
+
+Expose database inspection and lifecycle operations: list experiments and
+runs, explain why a candidate hit or missed the cache, show stored products and
+provenance, remove a selected run or experiment, prune unreferenced artifacts,
+and deliberately reset the database.  Keep domain structs and an abstract
+experiment-store protocol above Deta so an in-memory store can support tests
+and temporary work without persistence.
+
+This feature is useful to, but not required by, the optimizer framework.  A
+later persistent implementation should satisfy the same experiment-store
+protocol used by the in-memory optimization spike.
+
+* TODO Develop a staged, inspectable optimizer framework
+Create the work on a dedicated ~feature/optimizer-framework~ branch after the
+current worktree changes have been reconciled.  Preserve the existing
+~with-optimizer~ tracking API as the lightweight programmer-controlled layer,
+and build the new experiment, fitness-policy, stage, strategy, and automatic
+optimization APIs above or alongside it with a clear compatibility story.
+
+The first spike is intentionally memory-backed and must not wait for the
+persistent database.  It should nevertheless use the experiment-store
+boundary so completed trials can later be persisted and memoized without
+redesigning the optimizer.  Keep raw measurements separate from versioned
+fitness policies so existing trials can be reranked under new goals, weights,
+normalization, or feasibility rules without another solver run.
+
+Implement and validate the staged expert substrate before adding the minimal
+automatic facade.  Stages must be pausable and inspectable, consume explicit
+cohorts, append proposals and authoritative evaluations to one stable trial
+ledger, and retain strategy provenance.  Distinguish objectives, weighted soft
+goals, and hard constraints; support normalized penalties and
+feasibility-first ranking.  A strategy interface must be able to support manual
+and space-filling searches first and adaptive strategies such as differential
+evolution, Bayesian optimization, and SADEA without changing trial shape.
+
+Use inexpensive deterministic objective functions for unit tests, then add a
+small NEC2C example and the parameterized Moxon investigation as end-to-end
+examples.  Demonstrate parameter bounds, multi-metric measurement, weighted
+and hard goals, staged inspection/refinement, reproducible seeds, evaluation
+budgets, convergence history, finalist validation, and reconstruction of the
+winning model.  Finally add an ~auto-optimize~ facade that selects reasonable
+defaults but returns the complete expert-level experiment object.
+
+See ~docs/OPTIMIZER-SPIKE-SPEC.md~ for the proposed data model, API layers,
+milestones, and acceptance criteria.
+
 * TODO Add planar turtle-path extrusion
 Inside a future path context, constrain turtle movement to the local XY plane,
 reject any Z displacement, close the traced outline, and extrude it along
