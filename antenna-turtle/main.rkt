@@ -18,6 +18,12 @@
          "private/touchstone.rkt"
          "private/measurement.rkt"
          "private/optimization.rkt"
+         "private/optimization-experiment.rkt"
+         "private/optimization-fitness.rkt"
+         "private/optimization-stage.rkt"
+         "private/optimization-view.rkt"
+         "private/optimization-auto.rkt"
+         "private/optimization-easy.rkt"
          "private/wire-lumped.rkt"
          "private/lumped-element-dsl.rkt"
          "private/wire-network.rkt"
@@ -106,6 +112,12 @@
  (all-from-out "private/touchstone.rkt")
  (all-from-out "private/measurement.rkt")
  (all-from-out "private/optimization.rkt")
+ (all-from-out "private/optimization-experiment.rkt")
+ (all-from-out "private/optimization-fitness.rkt")
+ (all-from-out "private/optimization-stage.rkt")
+ (all-from-out "private/optimization-view.rkt")
+ (all-from-out "private/optimization-auto.rkt")
+ (all-from-out "private/optimization-easy.rkt")
  (all-from-out "private/wire-lumped.rkt")
  (all-from-out "private/lumped-element-dsl.rkt")
  (all-from-out "private/wire-network.rkt")

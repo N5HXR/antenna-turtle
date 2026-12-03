@@ -3425,6 +3425,70 @@ Hard constraints can be expressed by the comparator. It should return `#f`
 when its left result is disqualified and `#t` when only its right result is
 disqualified. If it returns `#f` in both directions, the runs are tied.
 
+### Easy model optimization
+
+```racket
+(optimize
+  (#:measure measurement-expression
+   #:optimize metric-name
+   #:require ([metric-name target] ...)
+   #:effort [quick | standard | thorough]
+   #:budget [positive-integer]
+   #:mapping-trials [positive-integer]
+   #:max-regions [positive-integer]
+   #:refinement-rounds [positive-integer]
+   #:refinement-budget [positive-integer]
+   #:seed [integer]
+   #:color? ['auto | #t | #f]
+   #:silent? [boolean])
+  ([parameter-name minimum maximum parameter-options ...] ...)
+  drawing-body ...)
+
+(nec2c-metrics frequency
+                #:theta-step [degrees 5]
+                #:phi-step [degrees 5])
+
+(optimization-best experiment)
+(optimization-best-candidate experiment)
+(optimization-best-measurements experiment)
+```
+
+`optimize` performs a seeded space-filling map followed by multi-region local
+refinement. Parameter names are lexically bound throughout `drawing-body`, so
+an ordinary sketch can be optimized without first converting it into a builder
+procedure. Before every candidate it clears wires, solid bodies, and mesh
+constraints, while preserving the surrounding `model` declaration. After the
+search it redraws the selected candidate without another solver run and returns
+the complete expert-compatible optimization experiment.
+
+`#:effort` controls calculated defaults. The planner uses parameter-space
+dimensionality to choose the map size, identifies separated promising regions,
+and successively halves those regions over shrinking refinement passes. Before
+simulation it prints the estimated trial range; the explicit budget options
+override individual choices, and `#:budget` is always a hard total ceiling.
+
+The easy metric catalog contains `gain`, `realized-gain`, `front-to-back`,
+`front-to-side`, `return-loss`, and `vswr`. `nec2c-metrics` measures all six at
+one frequency and also attaches the NEC2C result and radiation pattern. Easy
+mode knows whether each catalog metric is maximized or minimized and how its
+requirements are interpreted. Use the expert fitness and stage APIs for custom
+metrics or policies.
+
+For example:
+
+```racket
+(define search
+  (optimize
+    (#:measure (nec2c-metrics 146)
+     #:optimize front-to-back
+     #:require ([return-loss 12] [gain 5])
+     #:effort standard)
+    ([scale 1.0 1.3]
+     [gap-mm 20 50 #:units 'mm])
+    (with-scale scale
+      (draw-antenna gap-mm))))
+```
+
 ### `(nec2c-azimuth-pattern ...)`
 
 ```racket
