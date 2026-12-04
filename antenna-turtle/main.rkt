@@ -137,6 +137,7 @@
              call-with-wire call-with-points call-with-scale call-from-here
              call-with-wire-path-mark
              call-with-maximum-segment-length
+             call-without-shaking
              call-with-conductivity
              call-with-warp call-with-surface call-with-reflection
              call-with-radial-repeat radial-iterations-value
@@ -165,6 +166,7 @@
  with-pen
  with-scale
  with-max-length
+ without-shaking
  with-conductivity
  with-push
  export-nec2c
@@ -652,6 +654,9 @@
 
 (define-syntax-rule (with-max-length length body ...)
   (call-with-maximum-segment-length length (lambda () body ...)))
+
+(define-syntax-rule (without-shaking body ...)
+  (call-without-shaking (lambda () body ...)))
 
 (define-syntax-rule (with-conductivity conductivity body ...)
   (call-with-conductivity conductivity (lambda () body ...)))

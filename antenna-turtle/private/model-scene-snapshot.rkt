@@ -39,14 +39,17 @@
   (antenna-model (wire-scene-snapshot-vertices snapshot)
                  (wire-scene-snapshot-edges snapshot)))
 
-(define (transform-wire-scene-snapshot snapshot transform)
+(define (transform-wire-scene-snapshot snapshot [transform values]
+                                       #:vertex-transform
+                                       [vertex-transform #f])
   (unless (wire-scene-snapshot? snapshot)
     (raise-argument-error
      'transform-wire-scene-snapshot "wire-scene-snapshot?" snapshot))
   (freeze-wire-model
    (clone-antenna-model
     (wire-scene-snapshot->antenna-model snapshot)
-    #:point-transform transform)))
+    #:point-transform transform
+    #:vertex-transform vertex-transform)))
 
 (define providers '())
 

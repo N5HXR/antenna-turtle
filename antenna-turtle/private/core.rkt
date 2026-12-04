@@ -57,6 +57,7 @@
  real-ground
  maximum-segment-length
  call-with-maximum-segment-length
+ call-without-shaking
  maximum-nec2c-patch-length
  snap-length
  model-frequency
@@ -202,7 +203,8 @@
       (hash-remove! edge-maximum-segment-lengths edge)))
 
 (define (clone-antenna-model [model (current-antenna-model)]
-                             #:point-transform [transform values])
+                             #:point-transform [transform values]
+                             #:vertex-transform [vertex-transform #f])
   ;; Clone vertices once, not once per edge.  Shared object identity is the
   ;; graph representation of an authored junction and must survive capture.
   (unless (antenna-model? model)
@@ -210,12 +212,21 @@
   (unless (and (procedure? transform) (procedure-arity-includes? transform 1))
     (raise-argument-error
      'clone-antenna-model "one-argument point transform" transform))
+  (when vertex-transform
+    (unless (and (procedure? vertex-transform)
+                 (procedure-arity-includes? vertex-transform 1))
+      (raise-argument-error
+       'clone-antenna-model "one-argument vertex transform or #f"
+       vertex-transform)))
   (define vertex-copies (make-hasheq))
   (define (clone-vertex original)
     (hash-ref!
      vertex-copies original
      (lambda ()
-       (define transformed (transform (vertex-point original)))
+       (define transformed
+         (if vertex-transform
+             (vertex-transform original)
+             (transform (vertex-point original))))
        (unless (point3? transformed)
          (raise-arguments-error
           'clone-antenna-model "point transform did not return a point3"
@@ -277,6 +288,7 @@
 (define current-wire-coating-state (make-parameter #f))
 (define current-wire-material-state (make-parameter pec))
 (define current-wire-path-marks (make-parameter '()))
+(define current-wire-shake-protection (make-parameter #f))
 (define current-coordinate-warp (make-parameter #f))
 (define current-reflection-context (make-parameter #f))
 (define current-radial-iterations (make-parameter '()))
@@ -298,6 +310,13 @@
      'mark-wire-path "(procedure-arity-includes/c 0)" thunk))
   (parameterize ([current-wire-path-marks
                   (cons name (remove name (current-wire-path-marks) equal?))])
+    (thunk)))
+
+(define (call-without-shaking thunk)
+  (unless (and (procedure? thunk) (procedure-arity-includes? thunk 0))
+    (raise-argument-error
+     'without-shaking "(procedure-arity-includes/c 0)" thunk))
+  (parameterize ([current-wire-shake-protection #t])
     (thunk)))
 
 (define (register-model-reset-hook! hook)
@@ -1308,6 +1327,8 @@
      (set-wire-edge-maximum-segment-length!
       new-edge (current-edge-maximum-segment-length))
      (set-wire-edge-path-marks! new-edge (current-wire-path-marks))
+     (set-wire-edge-shake-protected!
+      new-edge (current-wire-shake-protection))
      (set-antenna-model-edges! m (append edges (list new-edge)))
      (when (pending-feed-location) (pending-feed-location #f))])
   (values (vertex-point start) (vertex-point end)))
@@ -1322,7 +1343,8 @@
                 (eq? (wire-edge-end edge) start)))))
 
 (define (append-reflected-edge!
-         start-point end-point diameter material coating max-length path-marks)
+         start-point end-point diameter material coating max-length path-marks
+         shake-protected?)
   (define m (current-antenna-model))
   (define start (intern-vertex! start-point))
   (define end
@@ -1340,6 +1362,7 @@
     (set-wire-edge-coating! reflected-edge coating)
     (set-wire-edge-maximum-segment-length! reflected-edge max-length)
     (set-wire-edge-path-marks! reflected-edge path-marks)
+    (set-wire-edge-shake-protected! reflected-edge shake-protected?)
     (set-antenna-model-edges! m (append edges (list reflected-edge))))
   (void))
 
@@ -1394,7 +1417,8 @@
      (wire-edge-material edge)
      (wire-edge-coating edge)
      (wire-edge-maximum-segment-length edge)
-     (wire-edge-path-marks edge)))
+     (wire-edge-path-marks edge)
+     (wire-edge-shake-protected? edge)))
   (apply values results))
 
 (define (perform-movement destination)

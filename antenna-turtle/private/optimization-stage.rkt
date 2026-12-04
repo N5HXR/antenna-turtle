@@ -398,13 +398,16 @@
 
 (define (evaluate-proposal! experiment stage proposal apply-candidate measure-candidate)
   (define started-at (current-inexact-milliseconds))
+  (define proposal-trial-metadata
+    (hasheq 'proposal-id (proposal-id proposal)
+            'proposal-provenance (proposal-provenance proposal)))
   (define running
     (make-trial
      (proposal-candidate proposal)
      #:status 'running
      #:stage-id (optimization-stage-id stage)
      #:started-at started-at
-     #:metadata (hasheq 'proposal-id (proposal-id proposal))))
+     #:metadata proposal-trial-metadata))
   (experiment-record-trial! experiment running)
   (define phase 'apply)
   (define completed
@@ -414,8 +417,8 @@
             (completed-trial
              running 'interrupted
              #:metadata
-             (hasheq 'proposal-id (proposal-id proposal)
-                     'message (exn-message error))))]
+             (hash-set proposal-trial-metadata
+                       'message (exn-message error))))]
          [exn:fail?
           (lambda (error)
             (completed-trial

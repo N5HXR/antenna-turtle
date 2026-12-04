@@ -4,6 +4,8 @@
          racket/generic
          racket/list
          racket/string
+         "core.rkt"
+         "model-shake-geometry.rkt"
          "model-scene-snapshot.rkt"
          "optimization-experiment.rkt"
          "optimization-stage.rkt")
@@ -16,7 +18,8 @@
  model-shake-audit-attempts
  model-shake-audit-variant-trials
  model-shake-audit-successful-variants
- model-shake-audit-failed-attempts)
+ model-shake-audit-failed-attempts
+ (all-from-out "model-shake-geometry.rkt"))
 
 ;; Milestone 1 deliberately contains no model capture or geometry mutation.
 ;; These records and the runner establish the experiment lifecycle that later
@@ -43,24 +46,26 @@
   (deterministic-string-hash
    (format "model-shake-v1|~a|~a|~a" seed index domain)))
 
-(define (variant-plans seed index baseline?)
+(define (variant-plans seed index baseline? [physical-plan #f])
   (if baseline?
-      (values #hasheq((kind . baseline)) #hasheq((kind . baseline)))
+      (values (or physical-plan (make-baseline-physical-plan seed))
+              #hasheq((kind . baseline)))
       (values
-       (hasheq 'kind 'prototype-physical-plan
-               'token (plan-token seed index 'physical))
+       (or physical-plan
+           (hasheq 'kind 'prototype-physical-plan
+                   'token (plan-token seed index 'physical)))
        (hasheq 'kind 'prototype-engine-plan
                'token (plan-token seed index 'engine)))))
 
-(define (make-variant seed index baseline? [trial-id #f])
+(define (make-variant seed index baseline? [trial-id #f] [planned-physical #f])
   (define-values (physical-plan engine-plan)
-    (variant-plans seed index baseline?))
+    (variant-plans seed index baseline? planned-physical))
   (model-shake-variant
    trial-id index baseline? physical-plan engine-plan))
 
 (struct shaker-state (next-index succeeded) #:transparent)
 
-(struct shaker-strategy (seed requested-successes)
+(struct shaker-strategy (seed requested-successes plan-maker)
   #:transparent
   #:methods gen:adaptive-optimization-strategy
   [(define (adaptive-strategy-kind _strategy) 'model-shaker)
@@ -73,8 +78,10 @@
        (make-candidate
         (optimization-experiment-parameter-space experiment)
         (hasheq 'variant-index index)))
-     (define variant
-       (make-variant (shaker-strategy-seed strategy) index #f))
+     (define planned-variant
+       (make-variant
+        (shaker-strategy-seed strategy) index #f #f
+        ((shaker-strategy-plan-maker strategy) index #f)))
      (strategy-step-proposals
       (list
        (make-proposal
@@ -84,8 +91,10 @@
         (hasheq 'kind 'model-shake
                 'seed (shaker-strategy-seed strategy)
                 'variant-index index
-                'physical-plan (model-shake-variant-physical-plan variant)
-                'engine-plan (model-shake-variant-engine-plan variant))))
+                'physical-plan
+                (model-shake-variant-physical-plan planned-variant)
+                'engine-plan
+                (model-shake-variant-engine-plan planned-variant))))
       (shaker-state (add1 index) (shaker-state-succeeded state))))
    (define (adaptive-strategy-observe-batch _strategy state observations _context)
      (shaker-state
@@ -115,10 +124,11 @@
                              (candidate-id candidate)))
     trial))
 
-(define (variant-for-candidate experiment seed candidate)
+(define (variant-for-candidate experiment seed candidate plan-maker)
   (define index (candidate-ref candidate 'variant-index))
   (define trial (trial-for-candidate experiment candidate))
-  (make-variant seed index (zero? index) (and trial (trial-id trial))))
+  (make-variant seed index (zero? index) (and trial (trial-id trial))
+                (plan-maker index (zero? index))))
 
 (define (format-measurements result)
   (string-join
@@ -132,6 +142,8 @@
                          #:attempt-limit
                          [attempt-limit (* 10 requested-successes)]
                          #:seed [seed 1729]
+                         #:degree [degree 0.01]
+                         #:maximum-excursion [maximum-excursion #f]
                          #:silent? [silent? #f]
                          #:store [store (make-memory-experiment-store)])
   (unless (symbol? engine)
@@ -151,6 +163,17 @@
      "attempt-limit" attempt-limit))
   (unless (exact-integer? seed)
     (raise-argument-error 'run-model-shake "exact-integer?" seed))
+  (unless (and (real? degree) (rational? degree) (>= degree 0))
+    (raise-argument-error
+     'run-model-shake "nonnegative finite real degree" degree))
+  (unless (or (not maximum-excursion)
+              (and (real? maximum-excursion)
+                   (rational? maximum-excursion)
+                   (positive? maximum-excursion)))
+    (raise-argument-error
+     'run-model-shake
+     "positive finite real maximum excursion or #f"
+     maximum-excursion))
   (unless (boolean? silent?)
     (raise-argument-error 'run-model-shake "boolean?" silent?))
   (unless (experiment-store? store)
@@ -160,6 +183,22 @@
   ;; an isolated clone and dynamic installation restores the exact authored
   ;; scene after ordinary completion and exceptions alike.
   (define frozen-scene (capture-model-scene))
+  (define frozen-wires (model-scene-snapshot-ref frozen-scene 'wires))
+  (define baseline-grounded? (model-grounded?))
+  (define baseline-height (model-height))
+  (define baseline-ground-tolerance (snap-length))
+  (define plan-cache (make-hash))
+  (define (physical-plan index baseline?)
+    (hash-ref!
+     plan-cache index
+     (lambda ()
+       (if baseline?
+           (make-baseline-physical-plan seed)
+           (make-physical-shake-plan
+            frozen-wires seed index degree maximum-excursion
+            #:grounded? baseline-grounded?
+            #:height baseline-height
+            #:ground-tolerance baseline-ground-tolerance)))))
 
   (define space
     (make-parameter-space
@@ -172,10 +211,13 @@
              'engine engine
              'seed seed
              'requested-successes requested-successes
-             'attempt-limit attempt-limit)))
+             'attempt-limit attempt-limit
+             'degree degree
+             'maximum-excursion maximum-excursion)))
 
   (define (measure-candidate candidate)
-    (define variant (variant-for-candidate experiment seed candidate))
+    (define variant
+      (variant-for-candidate experiment seed candidate physical-plan))
     (with-handlers
         ([exn:fail?
           (lambda (error)
@@ -186,9 +228,18 @@
                           (format "variant ~a" (model-shake-variant-index variant)))
                       (exn-message error)))
             (raise error))])
+      (define variant-scene
+        (model-scene-snapshot-update
+         frozen-scene 'wires
+         (lambda (_wires)
+           (apply-physical-shake-plan
+              frozen-wires
+              (model-shake-variant-physical-plan variant)
+              #:grounded? baseline-grounded?
+              #:height baseline-height))))
       (define result
         (call-with-model-scene-snapshot
-         frozen-scene
+         variant-scene
          (lambda () (measure variant))))
       (unless silent?
         (printf "[shake ~a] ~a\n"
@@ -217,7 +268,7 @@
     (run-adaptive-stage!
      experiment
      #:name 'model-shake-variants
-     #:strategy (shaker-strategy seed requested-successes)
+     #:strategy (shaker-strategy seed requested-successes physical-plan)
      #:from (stage-output-cohort experiment baseline-stage)
      #:apply void
      #:measure measure-candidate
@@ -237,11 +288,17 @@
        seed
        (candidate-ref (trial-candidate trial) 'variant-index)
        (zero? (candidate-ref (trial-candidate trial) 'variant-index))
-       (trial-id trial))))
+       (trial-id trial)
+       (physical-plan
+        (candidate-ref (trial-candidate trial) 'variant-index)
+        (zero? (candidate-ref (trial-candidate trial) 'variant-index))))))
   (model-shake-audit
    engine seed requested-successes attempt-limit
    (trial-id baseline-trial) (map trial-id variant-trials)
-   (hasheq 'silent? silent?) experiment variants))
+   (hasheq 'silent? silent?
+           'degree degree
+           'maximum-excursion maximum-excursion)
+   experiment variants))
 
 (define (trial-by-id audit id)
   (for/first ([trial (in-list (experiment-trials

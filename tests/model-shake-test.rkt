@@ -74,7 +74,13 @@
   (define first-result
     (trial-measurements (first (model-shake-audit-variant-trials audit))))
   (check-equal? (metric-value first-result 'quality) 101)
-  (check-false (metric-available? first-result 'optional)))
+  (check-false (metric-available? first-result 'optional))
+  (define provenance
+    (hash-ref
+     (trial-metadata (first (model-shake-audit-variant-trials audit)))
+     'proposal-provenance))
+  (check-true
+   (model-shake-physical-plan? (hash-ref provenance 'physical-plan))))
 
 (test-case "variant plans are independent of earlier trial failure"
   (define failed-run
@@ -214,3 +220,30 @@
   ;; Leave the sentinel registered but inactive so later tests and interactive
   ;; use in this process are unaffected.
   (unsupported-active? #f))
+
+(test-case "variant callback sees the planned displaced geometry"
+  (reset-model!)
+  (call-with-wire (lambda () (forward 1)))
+  (define authored (current-antenna-model))
+  (define checked-variant? #f)
+  (run-model-shake
+   'synthetic #:variants 1 #:seed 2026 #:degree 0.05 #:silent? #t
+   #:measure
+   (lambda (variant)
+     (unless (model-shake-variant-baseline? variant)
+       (define entry
+         (first
+          (model-shake-physical-plan-vertex-offsets
+           (model-shake-variant-physical-plan variant))))
+       (define installed-point (vertex-point (first (model-vertices))))
+       (define baseline-point (model-shake-vertex-offset-baseline-point entry))
+       (define offset (model-shake-vertex-offset-offset entry))
+       (check-equal?
+        installed-point
+        (point3 (+ (point3-x baseline-point) (point3-x offset))
+                (+ (point3-y baseline-point) (point3-y offset))
+                (+ (point3-z baseline-point) (point3-z offset))))
+       (set! checked-variant? #t))
+     (measurements (metric 'quality 1))))
+  (check-true checked-variant?)
+  (check-eq? (current-antenna-model) authored))
