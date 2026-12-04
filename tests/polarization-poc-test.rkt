@@ -232,6 +232,30 @@
   (check-= azimuth 0.0 1e-10)
   (check-= elevation 0.0 1e-10))
 
+(test-case "optional shape shading preserves radiation geometry"
+  (define-values (surface _radius _center _peak)
+    (build-radiation-pict3d
+     spherical-grid #:mesh-step 45 #:shading? #t))
+  (define hit (trace surface (pos 3 0 0) (dir -1 0 0)))
+  (check-not-false hit)
+  (check-= (pos-x hit) 1.0 1e-10)
+  (check-= (pos-y hit) 0.0 1e-10)
+  (check-= (pos-z hit) 0.0 1e-10)
+  (check-exn
+   exn:fail:contract?
+   (lambda ()
+     (build-radiation-pict3d spherical-grid #:shading? 'sometimes))))
+
+(define (gui-descendants parent)
+  (define children
+    (if (is-a? parent area-container<%>)
+        (send parent get-children)
+        '()))
+  (append children
+          (append*
+           (for/list ([child (in-list children)])
+             (gui-descendants child)))))
+
 (test-case "M5 PoC viewer opens and closes with native glyph controls"
   (define handle
     (show-polarization-surface-poc
@@ -255,6 +279,14 @@
                                            (send window get-label))))
       window))
   (check-not-false viewer-frame)
+  (define shading-control
+    (for/first ([control (in-list (gui-descendants viewer-frame))]
+                #:when (and (is-a? control check-box%)
+                            (equal? (send control get-label)
+                                    "SHADE SURFACE FOR SHAPE")))
+      control))
+  (check-not-false shading-control)
+  (check-false (send shading-control get-value))
   (define-values (_display-width display-height) (get-display-size))
   (check-true
    (<= (send viewer-frame get-height)

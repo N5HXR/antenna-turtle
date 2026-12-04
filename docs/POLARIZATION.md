@@ -38,7 +38,11 @@ Click a surface direction to inspect its complex fields, gain, axial ratio,
 tilt, and sense. Click the black background to clear the white selection pip.
 Optional constant-size white ellipse glyphs show the local electric trajectory;
 a bead moves around each ellipse on the global RF phase clock. Glyphs are off
-by default and their angular density is adjustable.
+by default and their angular density is adjustable. When a nearly uniform
+polarization color hides the radiation-pattern silhouette, enable **SHADE
+SURFACE FOR SHAPE**. It applies a fixed sun-vector Lambert shade derived from
+each measured gain-surface polygon, revealing lobes and nulls without changing
+surface radius, the underlying polarization metric, or any reported value.
 
 ## Numerical queries
 

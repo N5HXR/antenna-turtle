@@ -884,6 +884,7 @@
 
   (define current-grid grid)
   (define current-surface-mode 'signed-circularity)
+  (define surface-shading? #f)
   (define phase-clock (make-rf-phase-clock))
   (define initial-color-at
     (make-polarization-color-at grid #:mode current-surface-mode))
@@ -951,10 +952,11 @@
 
   (define (surface-summary-text minimum maximum)
     (format
-     "~a SURFACE\nARRL radius from total gain\nbrightness ~a to ~a"
+     "~a SURFACE\nARRL radius from total gain\nbrightness ~a to ~a\nshape shading ~a"
      (surface-mode-title)
      (format-number minimum 2 " dBi")
-     (format-number maximum 2 " dBi")))
+     (format-number maximum 2 " dBi")
+     (if surface-shading? "ON" "OFF")))
 
   (new message% [parent rail] [label "POLARIZATION WORKBENCH"])
   (define surface-summary
@@ -996,6 +998,14 @@
                 (if (zero? (send choice get-selection))
                     'signed-circularity
                     'axial-ratio))
+          (schedule-surface-rebuild!))])
+  (new check-box%
+       [parent rail]
+       [label "SHADE SURFACE FOR SHAPE"]
+       [value surface-shading?]
+       [callback
+        (lambda (control _event)
+          (set! surface-shading? (send control get-value))
           (schedule-surface-rebuild!))])
   (define legend
     (new polarization-legend-canvas%
@@ -1156,7 +1166,8 @@
       (make-polarization-color-at current-grid #:mode current-surface-mode))
     (define-values (new-surface new-radius new-center _new-peak)
       (build-radiation-pict3d
-       current-grid #:scale 'arrl #:mesh-step mesh-step #:color-at color-at))
+       current-grid #:scale 'arrl #:mesh-step mesh-step #:color-at color-at
+       #:shading? surface-shading?))
     (set! surface new-surface)
     (set! radius new-radius)
     (set! view-center new-center)
@@ -1223,7 +1234,7 @@
      (define-values (new-surface new-radius new-center _new-peak)
        (build-radiation-pict3d
         new-grid #:scale 'arrl #:mesh-step mesh-step
-        #:color-at new-color-at))
+        #:color-at new-color-at #:shading? surface-shading?))
      (define new-layout
        (if glyphs-visible?
            (make-polarization-glyph-layout

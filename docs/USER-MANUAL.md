@@ -1961,6 +1961,9 @@ instead select axial ratio or axial tilt. Click the surface for exact complex
 field, axial-ratio, tilt, sense, and gain values; click the black background to
 clear the selection. Optional white ellipse glyphs display the local electric
 trajectory and a globally coherent phase bead. They are off by default. The
+default-off **SHADE SURFACE FOR SHAPE** control applies fixed sun-vector
+polygon shading when a nearly uniform polarization color makes lobes and nulls
+difficult to see; it does not alter measured radius or inspector values. The
 polarization convention and detailed control reference are in
 `POLARIZATION.md`.
 

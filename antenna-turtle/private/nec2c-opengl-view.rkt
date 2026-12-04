@@ -95,11 +95,62 @@
       "(or/c 'mmana 'magma 'sdr 'inferno 'viridis 'grayscale 'electric)"
       palette)]))
 
-(define surface-material
+(define radiation-surface-material
   (material #:ambient 0.94
             #:diffuse 0.06
             #:specular 0.0
             #:roughness 1.0))
+
+;; Shape shading is baked into the data-surface vertex colors below.  Keep its
+;; material fully ambient so Pict3D's standard light cannot flatten or move the
+;; deliberately fixed sun cue.
+(define shaded-radiation-surface-material
+  (material #:ambient 1.0
+            #:diffuse 0.0
+            #:specular 0.0
+            #:roughness 1.0))
+
+;; A fixed world-space light makes the pattern's rotation legible: highlights
+;; stay attached to one side of the model while the camera orbits it.  The
+;; Lambert term ranges from 0.35 on the unlit side to 1.20 facing the sun, so
+;; the option supplies both shadow and a modest highlight instead of merely
+;; darkening the existing polarization palette.
+(define shape-sun-direction
+  ;; Near the default camera's upper-left, so the initial view has a bright
+  ;; face, a readable terminator, and darker grazing surfaces.
+  (let* ([raw (vector 0.25 -0.45 0.86)]
+         [length (sqrt (for/sum ([value (in-vector raw)]) (sqr value)))])
+    (for/vector ([value (in-vector raw)]) (/ value length))))
+
+(define (vector3-subtract left right)
+  (for/vector ([l (in-vector left)] [r (in-vector right)]) (- l r)))
+
+(define (vector3-cross left right)
+  (vector (- (* (vector-ref left 1) (vector-ref right 2))
+             (* (vector-ref left 2) (vector-ref right 1)))
+          (- (* (vector-ref left 2) (vector-ref right 0))
+             (* (vector-ref left 0) (vector-ref right 2)))
+          (- (* (vector-ref left 0) (vector-ref right 1))
+             (* (vector-ref left 1) (vector-ref right 0)))))
+
+(define (vector3-dot left right)
+  (for/sum ([l (in-vector left)] [r (in-vector right)]) (* l r)))
+
+(define (polygon-shape-light a b c)
+  (define normal
+    (vector3-cross (vector3-subtract b a) (vector3-subtract c a)))
+  (define magnitude (sqrt (vector3-dot normal normal)))
+  (if (< magnitude 1e-12)
+      1.0
+      (+ 0.35
+         (* 0.85
+            (max 0.0
+                 (/ (vector3-dot normal shape-sun-direction) magnitude))))))
+
+(define (shade-rgb rgb light)
+  (map (lambda (channel)
+         (min 255 (max 0 (exact-round (* channel light)))))
+       rgb))
 
 (define (sample-gain sample component)
   (case component
@@ -254,7 +305,8 @@
                                 #:spherical-grid? [spherical-grid? #f]
                                 #:reference-peak [reference-peak #f]
                                 #:color-at [color-at #f]
-                                #:radius-at [radius-at #f])
+                                #:radius-at [radius-at #f]
+                                #:shading? [shading? #f])
   (unless (nec2c-pattern-grid? grid)
     (raise-argument-error 'radiation-grid->pict3d "nec2c-pattern-grid?" grid))
   (unless (and (real? floor-db) (< floor-db 0))
@@ -265,6 +317,8 @@
     (raise-argument-error 'radiation-grid->pict3d "boolean?" axes?))
   (unless (boolean? spherical-grid?)
     (raise-argument-error 'radiation-grid->pict3d "boolean?" spherical-grid?))
+  (unless (boolean? shading?)
+    (raise-argument-error 'radiation-grid->pict3d "boolean?" shading?))
   (validate-color-step 'radiation-grid->pict3d color-step)
   (validate-radial-scale 'radiation-grid->pict3d radial-scale)
   (define color-stops
@@ -286,6 +340,10 @@
      "reference peak" display-peak
      "component peak" peak))
   (define table (make-hash))
+  (define selected-surface-material
+    (if shading?
+        shaded-radiation-surface-material
+        radiation-surface-material))
   (for ([sample (in-list samples)])
     (hash-set! table
                (angle-key (nec2c-pattern-sample-theta-deg sample)
@@ -310,30 +368,43 @@
   (define (relative-gain-at theta-deg phi-deg)
     (define gain (sample-gain (grid-sample theta-deg phi-deg) component))
     (if (real? gain) (- gain display-peak) -30))
-  (define (make-surface-vertex theta-deg phi-deg [face-color-db #f])
+  (define (surface-point theta-deg phi-deg)
     (define sample (grid-sample theta-deg phi-deg))
     (define radius (radius-for sample theta-deg phi-deg))
+    (define direction (sample-direction sample))
+    (vector (* radius (vector-ref direction 0))
+            (* radius (vector-ref direction 1))
+            (* radius (vector-ref direction 2))))
+  (define (make-surface-vertex theta-deg phi-deg
+                               [face-color-db #f]
+                               [shape-light 1.0])
+    (define sample (grid-sample theta-deg phi-deg))
     (define direction (sample-direction sample))
     (define nx (vector-ref direction 0))
     (define ny (vector-ref direction 1))
     (define nz (vector-ref direction 2))
+    (define point (surface-point theta-deg phi-deg))
     (define rgb
-      (if color-at
-          (color-at theta-deg phi-deg)
-          (relative-gain-color
-           (color-gain
-            (if face-color-db
-                face-color-db
-                (relative-gain-at theta-deg phi-deg))
-            color-step)
-           color-stops)))
-    (vertex (pos (* radius nx) (* radius ny) (* radius nz))
+      (shade-rgb
+       (if color-at
+           (color-at theta-deg phi-deg)
+           (relative-gain-color
+            (color-gain
+             (if face-color-db
+                 face-color-db
+                 (relative-gain-at theta-deg phi-deg))
+             color-step)
+            color-stops))
+       shape-light))
+    (vertex (pos (vector-ref point 0)
+                 (vector-ref point 1)
+                 (vector-ref point 2))
             #:normal (dir nx ny nz)
             #:color (apply rgba
                            (map (lambda (channel) (/ channel 255.0)) rgb))
-            ;; A mostly ambient material preserves the data colors while a
-            ;; little diffuse response keeps the shape visually legible.
-            #:material surface-material))
+            ;; The selected material controls presentation lighting only; the
+            ;; vertex color remains the measured data color.
+            #:material selected-surface-material))
   (define (make-surface-triangle a b c)
     (define face-color-db
       (and (not color-at) color-step
@@ -341,9 +412,19 @@
                  (relative-gain-at (first b) (second b))
                  (relative-gain-at (first c) (second c)))
               3)))
-    (triangle (make-surface-vertex (first a) (second a) face-color-db)
-              (make-surface-vertex (first b) (second b) face-color-db)
-              (make-surface-vertex (first c) (second c) face-color-db)))
+    (define shape-light
+      (if shading?
+          (polygon-shape-light
+           (surface-point (first a) (second a))
+           (surface-point (first b) (second b))
+           (surface-point (first c) (second c)))
+          1.0))
+    (triangle (make-surface-vertex
+               (first a) (second a) face-color-db shape-light)
+              (make-surface-vertex
+               (first b) (second b) face-color-db shape-light)
+              (make-surface-vertex
+               (first c) (second c) face-color-db shape-light)))
   (define surface-triangles
     (append*
      (for*/list ([theta-index (in-range (sub1 (length theta-values)))]
@@ -394,7 +475,7 @@
                     #:color (apply rgba
                                    (map (lambda (channel) (/ channel 255.0))
                                         rgb))
-                    #:material surface-material))
+                    #:material selected-surface-material))
           (define (make-rim-vertex phi-deg [face-color-db #f])
             (define sample (grid-sample theta phi-deg))
             (define radius (radius-for sample theta phi-deg))
@@ -412,7 +493,7 @@
                     #:color (apply rgba
                                    (map (lambda (channel) (/ channel 255.0))
                                         rgb))
-                    #:material surface-material))
+                    #:material selected-surface-material))
           (for/list ([phi-index (in-range (length phi-values))])
             (define phi-a (list-ref phi-values phi-index))
             (define phi-b
@@ -429,7 +510,6 @@
                       (make-rim-vertex phi-b face-color-db)
                       (make-rim-vertex phi-a face-color-db))))
         '()))
-  (define triangles (append surface-triangles cap-triangles))
   ;; Center the camera on the middle of the pattern's bounds, not the RF
   ;; origin. This minimizes wasted framing for strongly asymmetric patterns
   ;; while keeping the center stable throughout an orbit.
@@ -458,7 +538,10 @@
                   (sqrt (+ (sqr (- (vector-ref point 0) center-x))
                            (sqr (- (vector-ref point 1) center-y))
                            (sqr (- (vector-ref point 2) center-z))))))))
-  (define surface (freeze (combine triangles)))
+  (define displayed-data-surface (combine surface-triangles))
+  (define surface
+    (freeze
+     (combine (cons displayed-data-surface cap-triangles))))
   ;; This deliberately follows the radiation surface instead of drawing a
   ;; reference sphere through it.  The latitude/longitude net therefore adds
   ;; shape cues without implying that radius is an angular coordinate.
