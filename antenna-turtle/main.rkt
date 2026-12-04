@@ -145,6 +145,7 @@
              register-model-reset-hook! current-turtle-affine-transform
              set-wire-diameter-for-geometry!
              current-turtle-event-handler current-wire-active?
+             clone-antenna-model
              call-with-pen call-with-push)
  model
  turn

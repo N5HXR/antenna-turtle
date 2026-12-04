@@ -25,6 +25,7 @@
  wire-edge-material wire-edge-conductivity
  wire-edge-maximum-segment-length
  wire-edge-path-marks call-with-wire-path-mark
+ wire-edge-shake-protected?
  wire-edge-feed? wire-edge-feed-location wire-edge-feed-name
  wire-edge-feed-amplitude wire-edge-feed-phase
  (struct-out antenna-model)
@@ -37,6 +38,7 @@
  ;; intended as surface DSL operations.
  register-model-reset-hook!
  register-wire-clear-hook!
+ clone-antenna-model
  (struct-out reflection-context)
  current-reflection-context
  current-turtle-affine-transform current-geometry-scale
@@ -138,6 +140,12 @@
 ;; existing constructors, patterns, and exported model data.
 (define edge-path-marks (make-weak-hasheq))
 
+;; Model Shaker geometry protection is authored-edge metadata, like path marks
+;; and local segmentation policy.  The public lexical form arrives in the
+;; physical-perturbation milestone; the snapshot layer needs the storage now
+;; so cloned scenes cannot accidentally discard an existing annotation.
+(define edge-shake-protections (make-weak-hasheq))
+
 (define (wire-edge-path-marks edge)
   (unless (wire-edge? edge)
     (raise-argument-error 'wire-edge-path-marks "wire-edge?" edge))
@@ -147,6 +155,16 @@
   (if (null? marks)
       (hash-remove! edge-path-marks edge)
       (hash-set! edge-path-marks edge marks)))
+
+(define (wire-edge-shake-protected? edge)
+  (unless (wire-edge? edge)
+    (raise-argument-error 'wire-edge-shake-protected? "wire-edge?" edge))
+  (hash-ref edge-shake-protections edge #f))
+
+(define (set-wire-edge-shake-protected! edge protected?)
+  (if protected?
+      (hash-set! edge-shake-protections edge #t)
+      (hash-remove! edge-shake-protections edge)))
 
 (define (wire-edge-material edge)
   (unless (wire-edge? edge)
@@ -182,6 +200,47 @@
   (if length
       (hash-set! edge-maximum-segment-lengths edge length)
       (hash-remove! edge-maximum-segment-lengths edge)))
+
+(define (clone-antenna-model [model (current-antenna-model)]
+                             #:point-transform [transform values])
+  ;; Clone vertices once, not once per edge.  Shared object identity is the
+  ;; graph representation of an authored junction and must survive capture.
+  (unless (antenna-model? model)
+    (raise-argument-error 'clone-antenna-model "antenna-model?" model))
+  (unless (and (procedure? transform) (procedure-arity-includes? transform 1))
+    (raise-argument-error
+     'clone-antenna-model "one-argument point transform" transform))
+  (define vertex-copies (make-hasheq))
+  (define (clone-vertex original)
+    (hash-ref!
+     vertex-copies original
+     (lambda ()
+       (define transformed (transform (vertex-point original)))
+       (unless (point3? transformed)
+         (raise-arguments-error
+          'clone-antenna-model "point transform did not return a point3"
+          "vertex" original "result" transformed))
+       (vertex (vertex-id original) transformed))))
+  (define vertices
+    (for/list ([original (in-list (antenna-model-vertices model))])
+      (clone-vertex original)))
+  (define edges
+    (for/list ([original (in-list (antenna-model-edges model))])
+      (define copy
+        (wire-edge (wire-edge-id original)
+                   (clone-vertex (wire-edge-start original))
+                   (clone-vertex (wire-edge-end original))
+                   (wire-edge-diameter original)
+                   (wire-edge-feed-info original)))
+      (set-wire-edge-material! copy (wire-edge-material original))
+      (set-wire-edge-coating! copy (wire-edge-coating original))
+      (set-wire-edge-maximum-segment-length!
+       copy (wire-edge-maximum-segment-length original))
+      (set-wire-edge-path-marks! copy (wire-edge-path-marks original))
+      (set-wire-edge-shake-protected!
+       copy (wire-edge-shake-protected? original))
+      copy))
+  (antenna-model vertices edges))
 
 ;; An orientation is a row-major 3x3 local-to-global matrix.
 (struct turtle-state

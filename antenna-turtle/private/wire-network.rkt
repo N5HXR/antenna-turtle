@@ -2,7 +2,8 @@
 
 (require racket/list
          racket/math
-         "core.rkt")
+         "core.rkt"
+         "model-scene-snapshot.rkt")
 
 (provide
  (struct-out wire-port-declaration)
@@ -91,6 +92,22 @@
 
 (register-model-reset-hook! clear-wire-network-declarations)
 (register-wire-clear-hook! clear-wire-network-declarations)
+
+(register-model-scene-provider!
+ (model-scene-provider
+  'wire-networks
+  (lambda ()
+    (or (pair? (model-wire-ports))
+        (pair? (model-wire-transmission-lines))
+        (pair? (model-wire-y-networks))
+        (pair? (model-wire-coaxes))))
+  (lambda ()
+    (list (model-wire-ports)
+          (model-wire-transmission-lines)
+          (model-wire-y-networks)
+          (model-wire-coaxes)))
+  (lambda (_state thunk) (thunk))
+  #f))
 
 (define local-directions
   (hash 'forward '(1 0 0) 'forwards '(1 0 0)

@@ -6,6 +6,7 @@
          "core.rkt"
          "material.rkt"
          "mesh-constraint.rkt"
+         "model-scene-snapshot.rkt"
          "nec2c-dielectric.rkt"
          "lumped-component.rkt"
          "wire-lumped.rkt"
@@ -81,6 +82,20 @@
 
 (define current-solid-scene
   (make-parameter (solid-scene '() '() '() '() '())))
+
+(register-model-scene-provider!
+ (model-scene-provider
+  'solid-geometry
+  (lambda ()
+    (define scene (current-solid-scene))
+    (or (pair? (solid-scene-bodies scene))
+        (pair? (solid-scene-sheets scene))
+        (pair? (solid-scene-ports scene))
+        (pair? (solid-scene-components scene))
+        (pair? (solid-scene-sources scene))))
+  current-solid-scene
+  (lambda (_state thunk) (thunk))
+  #f))
 
 (define (model-bodies [scene (current-solid-scene)])
   (solid-scene-bodies scene))

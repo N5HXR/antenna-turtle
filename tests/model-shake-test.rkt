@@ -3,8 +3,38 @@
 (require rackunit
          racket/list
          racket/port
+         "../antenna-turtle/private/core.rkt"
+         "../antenna-turtle/private/material.rkt"
          "../antenna-turtle/private/model-shake.rkt"
+         "../antenna-turtle/private/model-scene-snapshot.rkt"
          "../antenna-turtle/private/optimization-experiment.rkt")
+
+(define test-insulation
+  (make-dielectric #:name 'test-insulation #:relative-permittivity 2.1))
+
+(define (build-snapshot-fixture!)
+  (reset-model!)
+  (wire-diameter 0.002)
+  (call-with-conductivity
+   5.8e7
+   (lambda ()
+     (call-with-wire-coating
+      test-insulation 0.003
+      (lambda ()
+        (call-with-maximum-segment-length
+         0.01
+         (lambda ()
+           (call-with-wire-path-mark
+            'boom
+            (lambda ()
+              (call-with-wire
+               (lambda ()
+                 (mark-feed (make-feed-spec 'center "driven" 1.0 0.0))
+                 (forward 1)))))))))))
+  ;; A second edge begins at the first edge's endpoint, producing a shared
+  ;; authored junction that must remain object-identical in the clone.
+  (call-with-wire (lambda () (turn-z 90) (forward 0.25)))
+  (void))
 
 (define (synthetic-measure #:fail-index [fail-index #f])
   (lambda (variant)
@@ -82,3 +112,105 @@
          #:variants 1 #:seed 7))))
   (check-regexp-match #rx"\\[shake baseline\\].*quality=100" output)
   (check-regexp-match #rx"\\[shake variant 1\\].*quality=101" output))
+
+(test-case "wire snapshot preserves graph identity and edge metadata"
+  (build-snapshot-fixture!)
+  (define original (current-antenna-model))
+  (define snapshot (capture-model-scene))
+  (define frozen
+    (wire-scene-snapshot->antenna-model
+     (model-scene-snapshot-ref snapshot 'wires)))
+  (check-false (eq? original frozen))
+  (define edges (antenna-model-edges frozen))
+  (check-eq? (wire-edge-end (first edges))
+             (wire-edge-start (second edges)))
+  (define first-edge (first edges))
+  (check-equal? (wire-edge-id first-edge)
+                (wire-edge-id (first (antenna-model-edges original))))
+  (check-equal? (wire-edge-feed-name first-edge) "driven")
+  (check-equal? (wire-edge-conductivity first-edge) 5.8e7)
+  (check-equal? (wire-coating-spec-outside-diameter
+                 (wire-edge-coating first-edge))
+                0.003)
+  (check-equal? (wire-edge-maximum-segment-length first-edge) 0.01)
+  (check-equal? (wire-edge-path-marks first-edge) '(boom)))
+
+(test-case "snapshot installation is isolated and always restores authored scene"
+  (build-snapshot-fixture!)
+  (define authored (current-antenna-model))
+  (define authored-first-point
+    (vertex-point (wire-edge-start (first (antenna-model-edges authored)))))
+  (define snapshot (capture-model-scene))
+  (define shifted
+    (model-scene-snapshot-update
+     snapshot 'wires
+     (lambda (wires)
+       (transform-wire-scene-snapshot
+        wires
+        (lambda (point)
+          (point3 (+ 10 (point3-x point))
+                  (point3-y point)
+                  (point3-z point)))))))
+  (check-equal?
+   (call-with-model-scene-snapshot
+    shifted
+    (lambda ()
+      (define installed (current-antenna-model))
+      (check-false (eq? installed authored))
+      (point3-x
+       (vertex-point
+        (wire-edge-start (first (antenna-model-edges installed)))))))
+   (+ 10 (point3-x authored-first-point)))
+  (check-eq? (current-antenna-model) authored)
+  (with-handlers ([exn:fail? void])
+    (call-with-model-scene-snapshot
+     shifted (lambda () (error 'snapshot-test "deliberate failure"))))
+  (check-eq? (current-antenna-model) authored)
+  (check-equal?
+   (vertex-point (wire-edge-start (first (antenna-model-edges authored))))
+   authored-first-point))
+
+(test-case "run-model-shake isolates callback mutations and restores exact model"
+  (build-snapshot-fixture!)
+  (define authored (current-antenna-model))
+  (define observed-counts '())
+  (run-model-shake
+   'synthetic
+   #:variants 2
+   #:silent? #t
+   #:measure
+   (lambda (variant)
+     (set! observed-counts
+           (append observed-counts (list (length (model-edges)))))
+     (clear-wires)
+     (when (= (model-shake-variant-index variant) 1)
+       (error 'isolated-measure "deliberate rejection"))
+     (measurements (metric 'quality 1))))
+  (check-equal? observed-counts '(2 2 2 2))
+  (check-eq? (current-antenna-model) authored)
+  (check-equal? (length (model-edges)) 2))
+
+(test-case "active unsupported scene providers fail before measurement"
+  (build-snapshot-fixture!)
+  (define unsupported-active? (make-parameter #t))
+  (register-model-scene-provider!
+   (model-scene-provider
+    'test-unsupported-feature
+    unsupported-active?
+    (lambda () 'present)
+    (lambda (_state thunk) (thunk))
+    #f))
+  (define measured? #f)
+  (check-exn
+   #rx"test-unsupported-feature"
+   (lambda ()
+     (run-model-shake
+      'synthetic #:variants 1 #:silent? #t
+      #:measure
+      (lambda (_variant)
+        (set! measured? #t)
+        (measurements (metric 'quality 1))))))
+  (check-false measured?)
+  ;; Leave the sentinel registered but inactive so later tests and interactive
+  ;; use in this process are unaffected.
+  (unsupported-active? #f))

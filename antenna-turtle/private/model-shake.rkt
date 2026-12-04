@@ -4,6 +4,7 @@
          racket/generic
          racket/list
          racket/string
+         "model-scene-snapshot.rkt"
          "optimization-experiment.rkt"
          "optimization-stage.rkt")
 
@@ -155,6 +156,11 @@
   (unless (experiment-store? store)
     (raise-argument-error 'run-model-shake "experiment-store?" store))
 
+  ;; Capture once, before any baseline or variant work. Every measurement sees
+  ;; an isolated clone and dynamic installation restores the exact authored
+  ;; scene after ordinary completion and exceptions alike.
+  (define frozen-scene (capture-model-scene))
+
   (define space
     (make-parameter-space
      (list (integer-parameter 'variant-index 0 attempt-limit))))
@@ -180,7 +186,10 @@
                           (format "variant ~a" (model-shake-variant-index variant)))
                       (exn-message error)))
             (raise error))])
-      (define result (measure variant))
+      (define result
+        (call-with-model-scene-snapshot
+         frozen-scene
+         (lambda () (measure variant))))
       (unless silent?
         (printf "[shake ~a] ~a\n"
                 (if (model-shake-variant-baseline? variant)

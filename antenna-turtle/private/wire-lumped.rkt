@@ -2,7 +2,8 @@
 
 (require racket/list
          racket/math
-         "core.rkt")
+         "core.rkt"
+         "model-scene-snapshot.rkt")
 
 (provide
  (struct-out wire-lumped-element)
@@ -31,6 +32,14 @@
 
 (register-model-reset-hook! clear-wire-lumped-elements)
 (register-wire-clear-hook! clear-wire-lumped-elements)
+
+(register-model-scene-provider!
+ (model-scene-provider
+  'wire-lumped-elements
+  (lambda () (pair? (model-wire-lumped-elements)))
+  model-wire-lumped-elements
+  (lambda (_state thunk) (thunk))
+  #f))
 
 (define (finite-real? value)
   (and (real? value) (rational? value)))

@@ -1,6 +1,7 @@
 #lang racket/base
 
 (require "core.rkt"
+         "model-scene-snapshot.rkt"
          "solid-placement.rkt")
 
 (provide
@@ -51,3 +52,11 @@
   (void))
 
 (register-model-reset-hook! clear-mesh-constraints)
+
+(register-model-scene-provider!
+ (model-scene-provider
+  'mesh-constraints
+  (lambda () (pair? (model-mesh-constraints)))
+  model-mesh-constraints
+  (lambda (_state thunk) (thunk))
+  #f))
