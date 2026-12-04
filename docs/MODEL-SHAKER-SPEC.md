@@ -1,6 +1,6 @@
-# Model Shaker — Revision 1 Specification
+# Model Shaker — Revision 2 Specification
 
-Status: **Ready for implementation review**
+Status: **Ready for milestone implementation and user acceptance testing**
 
 ## 1. Purpose
 
@@ -14,6 +14,28 @@ simulation engine. The report answers:
 The shaker is a diagnostic tool, not an optimizer and not a proof that a model
 is correct. Stability increases confidence; instability identifies a model,
 feed, or requested measurement that needs closer inspection.
+
+### 1.1 Relationship to the optimizer substrate
+
+The optimizer now provides the common experimental substrate that did not
+exist when Revision 1 was written: typed measurements and attachments,
+proposals with provenance, successful and failed trials, cohorts, seeded
+strategies, experiment stores, and generic reporting support. Model Shaker
+must reuse those types rather than introduce a parallel result system.
+
+This is an implementation relationship, not a conceptual one. A shaker audit
+does not optimize, rank, select an incumbent, or apply a fitness policy. Its
+public result is a `model-shake-audit`, with baseline and variant vocabulary.
+Internally, its baseline and randomized realizations are ordinary experiment
+trials stored in an `optimization-experiment`. This gives future in-memory and
+SQL stores one representation for expensive solver work without exposing
+optimization terminology in the easy API.
+
+Each accepted or rejected realization has a stable, backend-independent trial
+ID. The private candidate may contain only a deterministic variant index; the
+complete perturbation recipe belongs in proposal provenance and trial
+metadata. A seed plus variant index must reproduce the same proposed geometry
+without depending on which earlier variants were rejected.
 
 ## 2. Initial scope
 
@@ -36,11 +58,16 @@ perturbation.
 
 These preserve the authored physical geometry:
 
-- bounded stochastic wire-segmentation changes; and
-- a small frequency offset when requested, primarily to distinguish a shifted
-  resonance from a wholesale change in antenna behavior.
+- bounded stochastic wire-segmentation changes.
 
-Revision 1 does not move excitation away from the authored feedpoint or change
+Revision 1 proposed a random frequency offset as a second numerical
+perturbation. Revision 2 removes it: changing frequency and geometry in the
+same randomized trial confounds two causes. A custom measurement may instead
+run a small sweep on each installed realization and retain that sweep as an
+attachment. That directly reveals resonance movement without changing the
+meaning of the variant.
+
+Revision 2 does not move excitation away from the authored feedpoint or change
 its authored formulation. Feed perturbations are deferred unless experience
 demonstrates a need.
 
@@ -57,7 +84,7 @@ Initial physical perturbation families should include:
 - transverse bow or kink applied to nominally straight conductors
   ("non-straightening").
 
-Revision 1 does not vary wire diameter. Diameter tolerance is a distinct
+Revision 2 does not vary wire diameter. Diameter tolerance is a distinct
 manufacturing property and may be added later as an explicit perturbation.
 
 Excursion is based primarily on a percentage of each baseline edge explicitly
@@ -69,7 +96,7 @@ change the physical tolerance scale. This keeps short feed networks and
 phasing details on an appropriate scale. An optional absolute cap may prevent
 unusually long authored edges from receiving implausibly large excursions.
 
-Revision 1 exposes this as one dimensionless physical-severity parameter,
+Revision 2 exposes this as one dimensionless physical-severity parameter,
 `#:degree`. A value of `0.01` permits physical excursions up to one percent of
 the applicable authored-edge length. This is deliberately a literal fraction,
 not an opaque `low`/`medium`/`high` preset.
@@ -84,7 +111,14 @@ The default degree is `0.01`.
   entirely.
 - An optional `#:maximum-excursion` caps the resulting physical distance in
   metres.
-- Revision 1 has no absolute excursion floor.
+- Revision 2 has no absolute excursion floor.
+
+Existing movable vertices use isotropic offsets sampled uniformly by volume
+inside the permitted three-dimensional ball. A bow midpoint uses an offset
+sampled uniformly by area inside the permitted disk perpendicular to its
+baseline edge. Sampling independent Cartesian coordinates from a box is not
+used, because it over-represents corner directions and permits a larger
+diagonal excursion than the stated bound.
 
 `#:maximum-excursion` defaults to `#f`, meaning no absolute cap. The programmer
 may supply a cap for models containing unusually long authored edges.
@@ -100,13 +134,21 @@ attached component together. A perturbation that would disconnect or reconnect
 the model is rejected unless a future API explicitly requests a
 topology-changing experiment.
 
+This boundary is intentional. Ratios, taper rules, symmetry constraints, and
+other relationships used to construct an optimized nominal design are not
+available to the shaker and must not be reconstructed. Manufacturing errors
+such as inaccurate cuts, off-center mounting, skew, and bent conductors do not
+generally preserve those design relationships. Parameter-space neighborhood
+testing belongs to the optimizer; Model Shaker tests the frozen physical
+realization produced by it.
+
 Non-straightening may insert degree-two intermediate nodes into a conductor and
 replace one straight edge with a connected polyline. This is considered
 topology-preserving: the perturbed graph must be homeomorphic to the baseline
 graph after degree-two subdivision vertices are suppressed. The original wire
 scene remains unchanged.
 
-Revision 1 inserts one midpoint into each eligible authored edge and displaces
+Revision 2 inserts one midpoint into each eligible authored edge and displaces
 it randomly within the edge's bounded excursion. This intentionally favors a
 small, explainable kink model over a more elaborate synthetic smooth curve.
 
@@ -166,6 +208,13 @@ explicitly deferred until its ground and attachment semantics are understood.
 - Every variant records its complete perturbation description and generated
   NEC artifact metadata.
 
+Random choices use domain-separated deterministic substreams derived from the
+audit seed, variant index, perturbation-family name, and stable entity ID.
+Consequently, rejection of one variant, addition of a later perturbation
+family, or iteration-order changes do not reshuffle unrelated offsets in
+already defined variants. The segmentation factor has its own engine-specific
+substream.
+
 Physical offsets are sampled uniformly inside their permitted bounds. Each
 physical variant perturbs all eligible geometry simultaneously, approximating
 one imperfect realization of the complete antenna rather than isolating one
@@ -174,11 +223,30 @@ geometric cause at a time.
 Each requested variant also receives one stochastic, engine-specific
 segmentation choice. Segmentation is sampled within documented conservative
 bounds rather than expanded as a Cartesian product. The same shaken geometry
-and segmentation choice are then used at every requested frequency. Increasing
-`#:variants` or performing another seeded run increases sampling confidence
-without changing the meaning of one variant.
+and segmentation choice are available to the complete measurement callback.
+If that callback measures several frequencies, it must reuse the installed
+variant rather than generate a separate geometry for each frequency.
+Increasing `#:variants` or performing another seeded run increases sampling
+confidence without changing the meaning of one variant.
 
 ## 4. Measurements and comparisons
+
+The measurement callback returns the existing optimizer `measurements` value.
+Every scalar quantity is an ordinary named `metric`, and expensive or
+structured solver products are ordinary `attachment` values. This keeps
+custom investigations first-class: the shaker neither defines all possible
+metrics nor needs to understand a user-defined metric in order to retain,
+summarize, or export it.
+
+The built-in NEC2C measurement extends the existing `nec2c-metrics` catalog
+(`gain`, `realized-gain`, `front-to-back`, `front-to-side`, `return-loss`, and
+`vswr`) with the diagnostic quantities listed below. The radiation-grid
+diagnostics already contain feedpoint and power data, so the default should not
+perform a redundant solver pass. Pattern, run, and diagnostics products remain
+attachments. More specialized audits may return any `measurements` value from
+their callback. Metrics unavailable for a particular realization use the
+existing `metric-unavailable` representation rather than a shaker-specific
+sentinel.
 
 The common result model records measurements supported by the selected engine.
 At minimum, each successful NEC2C run records:
@@ -207,18 +275,26 @@ model's purpose and acceptable engineering tolerances. Suggested headline
 results are:
 
 - median, minimum, maximum, and maximum deviation from baseline;
-- sensitivity grouped by perturbation family;
+- enabled perturbation families and their realized magnitudes;
 - requested and completed valid-variant counts;
 - total attempt count; and
 - geometry-rejection, export-failure, and solver-failure counts with reasons.
 
-The raw runs remain inspectable so the programmer can apply a different
-judgment without rerunning the solver.
+The raw trials and attachments remain inspectable so the programmer can apply
+a different judgment without rerunning the solver.
+
+Revision 2 does not add a second multidimensional metric model for frequency.
+A custom band measurement should return scalar headline metrics (for example,
+worst return loss or minimum gain) and retain its sweep as an attachment.
+Auditing several independent frequencies may also be expressed as separate
+audits. A later band helper may standardize this convention without changing
+the underlying trial representation.
 
 ## 5. Proposed programmer interface
 
-The API should match Antenna Turtle's explicit, composable style. A compact
-first form could be:
+The easy form snapshots the current constructed model and delays its
+`#:measure` expression so that it is evaluated once for the installed baseline
+and once for every valid variant:
 
 ```racket
 (define audit
@@ -234,11 +310,76 @@ first form could be:
 (show-model-shake-report audit)
 ```
 
-The default input is the current constructed wire scene, consistent with other
+`model-shake` is therefore a syntactic convenience, like the optimizer easy
+mode, rather than an ordinary procedure whose measurement expression would be
+evaluated too early. The measurement expression must produce a `measurements`
+value. It may use any public measurement API and may return custom metrics. If
+`#:measure` is omitted, the backend supplies its standard audit measurement at
+the current model frequency; `#:frequency` overrides that frequency for the
+NEC2C default.
+
+The expert layer is an ordinary procedure:
+
+```racket
+(run-model-shake
+ 'nec2c
+ #:measure (lambda (variant) (measure-current-model variant))
+ #:variants 24
+ #:seed 314159)
+```
+
+The callback receives a transparent variant descriptor containing the trial
+ID, variant index, baseline flag, realized perturbations, and engine-specific
+choices. The corresponding scene is already installed while the callback is
+running. This supports custom diagnostics without requiring the callback to
+understand snapshot installation.
+
+The Revision 2 call surface is:
+
+```racket
+(model-shake
+ engine
+ [#:measure measurement-expression]
+ [#:frequency frequency-mhz]
+ [#:degree fraction]
+ [#:maximum-excursion metres-or-#f]
+ [#:segment-count-range (list minimum-factor maximum-factor)]
+ [#:variants successful-count]
+ [#:attempt-limit total-count]
+ [#:seed exact-integer]
+ [#:silent? boolean]
+ [#:color? (or/c boolean? 'auto)])
+```
+
+`#:measure` and `#:frequency` are mutually exclusive in Revision 2. An
+omitted `#:attempt-limit` means ten times `#:variants`. Output behavior and
+automatic Emacs color detection match the optimizer.
+
+`model-shake-audit` exposes its engine, seed, requested-success count, attempt
+limit, baseline trial ID, variant trial IDs, options, and underlying
+`optimization-experiment`. Convenience accessors return the baseline trial,
+all attempts, successful variants, and failed/rejected attempts without
+copying their data. `model-shake-variant` exposes the trial ID, deterministic
+index, baseline flag, physical perturbation plan, and engine-specific plan.
+The trial remains the sole owner of measurements, attachments, status, and
+failure details.
+
+The default input is the current constructed scene, consistent with other
 Antenna Turtle measurement operations. The programmer does not have to provide
-a builder function, parameter database, or named geometry. An explicit scene
-argument may be added later for batch work, but it is not required for the
-initial interface.
+a builder function, parameter database, named geometry, or optimizer campaign.
+The exact original scene is restored after every attempt and when the audit
+returns or raises. The programmer may immediately continue using the authored
+model.
+
+Scene capture is an extensible protocol, not merely a copy of
+`current-antenna-model`. The core wire snapshot preserves shared vertex
+identity, stable edge identities, feed information, coatings, materials,
+edge-local maximum segment lengths, path marks, and shaker annotations.
+Modules that own auxiliary state—lumped elements, ports, transmission lines,
+networks, coax definitions, and later solid geometry—register snapshot,
+installation, validation, and restoration providers. A requested backend must
+reject an unsupported scene feature before the baseline solver run; it must
+never silently omit that feature from variants.
 
 `#:variants` means successful solver results. When generated geometry is
 invalid or a solver/export attempt fails, the shaker records the failed attempt
@@ -250,14 +391,13 @@ unsuitable perturbation degree.
 
 The unshaken baseline is an additional result and does not consume one of the
 requested variants. Thus `#:variants 24` requests one baseline plus 24 valid
-shaken constructions, each evaluated at every requested frequency.
+shaken constructions.
 
-Backend-specific keywords are passed directly after the engine symbol and are
-validated by that backend. Documentation for each engine lists its accepted
-options. An option unsupported by the selected engine is an error rather than
-being ignored or approximated.
+Backend-specific keywords are validated by that backend. Documentation for
+each engine lists its accepted options. An option unsupported by the selected
+engine is an error rather than being ignored or approximated.
 
-For NEC2C, revision 1 treats segmentation as a stochastic variable. The
+For NEC2C, Revision 2 treats segmentation as a stochastic variable. The
 default range is the baseline through twice the baseline segment count. The
 shaker refines but does not coarsen the programmer's selected discretization:
 divergence under refinement is the actionable evidence. One global stochastic
@@ -268,22 +408,14 @@ exceed twice the baseline count by default. The factor and exact realized
 segment counts are retained in every run result. The authored feedpoint and
 source formulation are unchanged.
 
-The current model frequency is used by default. `#:frequencies` accepts an
-explicit list for a multifrequency or multiband audit:
+`#:frequency` selects the frequency for the standard NEC2C audit measurement.
+Supplying it together with a custom `#:measure` is an error. The prior
+Revision 1 `#:frequencies` form is deferred in favor of custom measurements or
+separate audits until a band-result convention has proved useful in practice.
 
 ```racket
-(model-shake 'nec2c
-  #:frequencies '(3.6 7.1 14.1 21.1 28.1)
-  #:degree 0.01)
+(model-shake 'nec2c #:frequency 14.1 #:degree 0.01)
 ```
-
-One randomized physical variant is reused across every requested frequency so
-the rows describe the same imperfect construction. The final summary contains
-one row per frequency, with the baseline and distribution of impedance,
-admittance, conductance, susceptance, and maximum gain across valid variants.
-A multifrequency variant counts as valid only when every requested frequency
-produces all required measurements. Partial results remain attached to the
-failed attempt for diagnosis but do not count toward `#:variants`.
 
 ### 5.1 Optional protection of sensitive structures
 
@@ -346,22 +478,22 @@ structures. The report should:
 
 1. identify the baseline;
 2. show the perturbation matrix actually run;
-3. separate numerical sensitivity from physical tolerance sensitivity;
+3. identify the numerical and physical perturbations enabled in the audit;
 4. compare `G` and `B` as prominently as `R` and `X`;
-5. call out resonance shifts rather than merely reporting large reactance
-   changes at one fixed frequency; and
+5. retain sweep attachments when the measurement callback investigates
+   resonance shifts; and
 6. identify invalid, export-failed, and solver-failed attempts without treating
    them as poor electrical results;
 7. report failure counts and rates separately from successful measurement
    statistics; and
 8. avoid a composite score or qualitative robustness label.
 
-Revision 1 also provides ordinary Racket Plot views built from the same typed
+Revision 2 also provides ordinary Racket Plot views built from the same typed
 result data. They should reuse existing plot styling and machinery rather than
-introduce a new GUI framework. A useful multifrequency view shows the baseline,
-median, and observed range versus frequency for impedance/admittance components
-and maximum gain. Text output remains complete enough for headless use. HTML
-and richer interactive presentation remain later work.
+introduce a new GUI framework. Text output remains complete enough for
+headless use. A future band measurement helper may add
+baseline/median/range plots versus frequency without changing the audit result
+type. HTML and richer interactive presentation remain later work.
 
 Computation and presentation remain separate:
 
@@ -371,33 +503,114 @@ Computation and presentation remain separate:
 (show-model-shake audit)   ; plots
 ```
 
-Single-frequency plots show every valid variant point plus the baseline.
-Multifrequency plots emphasize the baseline, median, and observed range at each
-frequency.
+Scalar metric plots show every valid variant point plus the baseline.
 
-## 7. First development spike
+## 7. Development milestones
 
-The first spike includes both numerical and physical perturbations:
+Implementation proceeds in small user-accepted milestones. Each milestone has
+an executable acceptance exercise in addition to unit tests.
 
-1. capture an immutable baseline wire scene and its topology graph;
-2. generate a bounded stochastic segmentation choice for each NEC2C variant
-   while preserving the authored feedpoint and source formulation;
-3. generate 24 seeded, uniformly bounded random physical variants by default,
-   shaking all eligible geometry simultaneously and pairing each with one
-   segmentation choice;
-4. preserve edge provenance through any inserted bend points;
-5. validate topology, attachments, ground clearance, and geometry before
-   export;
-6. run impedance, AGT, and power diagnostics;
-7. retain typed per-run results; and
-8. render a concise text report and ordinary Racket Plot views.
+The internal runner uses two ordinary optimizer stages. A one-proposal manual
+stage records the unshaken baseline. A private adaptive `shaker-strategy` then
+proposes monotonically increasing variant indices, observes trial outcomes,
+counts successful variants, and stops at either the requested success count or
+the attempt budget. It has no fitness policy, predictions, acquisition score,
+or incumbent. The strategy SPI therefore supplies lifecycle and persistence
+without pretending that robustness auditing is optimization.
 
-The spike succeeds if it can expose feed-model or segmentation sensitivity on
-a dipole and at least one bent-wire model without changing their electrical
-topology. It must demonstrate that a straight element can be given a small
-bounded bow or wander while remaining connected.
+The implementation is divided by responsibility:
 
-## 8. Non-goals for the first spike
+- `model-shake.rkt`: public audit/variant values, easy macro, expert runner,
+  and experiment orchestration;
+- `model-scene-snapshot.rkt`: provider registry, immutable capture,
+  installation, restoration, and capability validation;
+- `model-shake-geometry.rkt`: seeded physical plans, topology checks, and
+  rejection details;
+- `model-shake-nec2c.rkt`: segmentation choices and the standard NEC2C audit
+  measurement; and
+- `model-shake-view.rkt`: summaries and plots.
+
+These names describe intended boundaries rather than a requirement to expose
+additional public modules.
+
+### Milestone 1 — Experiment shell and deterministic plan
+
+- Add `model-shake-audit` and `model-shake-variant` public values.
+- Build baseline and variant proposals on the existing experiment store.
+- Accept synthetic measurement callbacks; record successes, unavailable
+  metrics, callback failures, seed, provenance, and attempt counts.
+- Demonstrate that the same seed produces the same perturbation descriptors,
+  including after an earlier proposal is rejected.
+
+User exercise: run a no-solver audit whose callback returns two synthetic
+metrics, inspect the live per-trial output, silence it, and compare two seeded
+runs.
+
+### Milestone 2 — Safe scene snapshot and restoration
+
+- Add the extensible scene-snapshot provider protocol.
+- Implement the plain wire/feed provider, preserving shared junctions, IDs,
+  feeds, coatings, materials, max-length metadata, path marks, and protection
+  annotations.
+- Install a cloned scene only within an attempt and restore the exact original
+  scene under success, rejection, and exception paths.
+- Detect auxiliary state that has no provider and fail before simulation.
+
+User exercise: snapshot a small fed Yagi, install a visibly displaced clone,
+confirm junction sharing and metadata, then confirm `show-model` still displays
+the untouched authored model after the exercise.
+
+### Milestone 3 — Physical perturbations and validation
+
+- Implement seeded bounded displacement of eligible vertices/endpoints.
+- Preserve connected components, junction degrees, feed attachment, protected
+  points, ground clearance, and the configured envelope.
+- Record complete realized offsets and rejection reasons.
+- Add `without-shaking` for wire geometry.
+
+User exercise: shake the example Yagi at an exaggerated degree for visual
+inspection, then at a realistic degree; confirm protected geometry remains
+fixed and invalid intersections or ground crossings are rejected.
+
+### Milestone 4 — NEC2C numerical shaking and real measurements
+
+- Apply the seeded 1x–2x segmentation refinement through cloned edge-local
+  segmentation metadata while preserving legality and feed placement.
+- Run the standard NEC2C audit measurement and retain its attachments.
+- Continue until the requested successful-variant count or dead-man limit,
+  recording export and solver failures independently from bad electrical
+  values.
+
+User exercise: run a small 915 MHz Yagi audit and inspect gain, return loss,
+front-to-back, and front-to-side distributions; repeat it with the same seed.
+
+### Milestone 5 — Reports and plots
+
+- Print each completed attempt as it runs, with `#:silent?` and `#:color?`
+  behavior matching optimizer output.
+- Summarize baseline, median, minimum, maximum, maximum baseline deviation,
+  valid/attempt counts, and failure classes for arbitrary numeric metrics.
+- Add ordinary Racket Plot views without introducing another GUI framework.
+- Keep the audit and underlying trials directly inspectable.
+
+User exercise: compare a known low-spread dipole with a deliberately sensitive
+fixture and verify that the report exposes the difference without assigning a
+qualitative verdict.
+
+### Milestone 6 — Bow, attachments, and release hardening
+
+- Add provenance-preserving midpoint bow/non-straightening.
+- Add snapshot providers for lumped elements, ports, transmission lines, and
+  wire networks required by NEC2C models.
+- Validate complete topology and attachment identity across subdivision.
+- Document custom measurement callbacks and the deferred multifrequency
+  convention.
+
+User exercise: audit one bent-wire model and one model with an auxiliary
+attachment, verify both remain electrically connected, and inspect the
+generated NEC artifacts.
+
+## 8. Non-goals for the Revision 2 build
 
 - automatic geometry repair;
 - topology-changing experiments;
@@ -405,6 +618,10 @@ bounded bow or wander while remaining connected.
 - full-factorial, genetic, or adaptive search;
 - automatic selection of the "correct" variant;
 - reconstructing or replacing the programmer's current geometry;
+- redesigning optimizer measurements, trials, strategies, or stores;
+- implementing the future SQL experiment store;
+- implementing OpenEMS physical shaking before the NEC2C path establishes the
+  scene protocol;
 - a custom interactive GUI or polished HTML reporting; and
 - claiming agreement between solvers proves physical correctness.
 
@@ -412,6 +629,12 @@ bounded bow or wander while remaining connected.
 
 - Repeating an audit with the same explicit or recorded seed produces the same
   variants and results, within solver numerical tolerance.
+- Rejection or failure of one variant does not change any later variant
+  proposed from the same seed and index.
+- The exact authored model and all supported auxiliary state are restored
+  after every attempt and after the complete audit.
+- Unsupported scene state is rejected before a baseline simulation rather
+  than being silently omitted.
 - Every excitation formulation remains attached to the feedpoint specified by
   the authored model.
 - Segmentation changes preserve attachment identity and produce legal NEC2C
@@ -427,11 +650,14 @@ bounded bow or wander while remaining connected.
   segmentation-sensitive model are visibly different in their reported
   measurement spreads without the shaker assigning either model a qualitative
   label.
+- A real Yagi audit reports arbitrary existing optimizer metrics without a
+  shaker-specific metric catalog or conversion step.
 
-## 10. Revision 1 defaults
+## 10. Revision 2 defaults
 
 - engine selected explicitly by the first argument to `model-shake`;
-- current model frequency, or an explicit `#:frequencies` list;
+- current model plus either the backend's standard audit measurement or a
+  custom `#:measure` expression;
 - 24 valid shaken variants plus one unshaken baseline;
 - at most ten times the requested variant count in total attempts;
 - seeded uniform bounded random physical perturbations;
@@ -442,8 +668,9 @@ bounded bow or wander while remaining connected.
 - unchanged wire diameter, feedpoint, and feed formulation;
 - NEC2C segmentation refined by one global stochastic factor from 1× through
   2× baseline, never coarsened;
-- complete success at every requested frequency required for a valid variant;
-- impedance/admittance components, maximum gain, AGT, and available power data;
-- 5-degree gain/AGT sampling by default;
+- existing `measurements`, `metric`, `metric-unavailable`, and `attachment`
+  values used without conversion;
+- the standard NEC2C audit metric catalog and its normal angular resolution
+  used when `#:measure` is omitted;
 - no composite score or qualitative robustness verdict; and
 - separate text and Racket Plot presentation functions.
