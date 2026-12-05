@@ -25,6 +25,7 @@
          "private/optimization-auto.rkt"
          "private/optimization-easy.rkt"
          "private/model-shake.rkt"
+         "private/model-shake-view.rkt"
          "private/wire-lumped.rkt"
          "private/lumped-element-dsl.rkt"
          "private/wire-network.rkt"
@@ -120,6 +121,7 @@
  (all-from-out "private/optimization-auto.rkt")
  (all-from-out "private/optimization-easy.rkt")
  (all-from-out "private/model-shake.rkt")
+ (all-from-out "private/model-shake-view.rkt")
  (all-from-out "private/wire-lumped.rkt")
  (all-from-out "private/lumped-element-dsl.rkt")
  (all-from-out "private/wire-network.rkt")

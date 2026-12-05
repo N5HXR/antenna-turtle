@@ -23,21 +23,13 @@
    #:variants 6
    #:seed 314159))
 
-(define trials
-  (cons (model-shake-audit-baseline-trial audit)
-        (model-shake-audit-variant-trials audit)))
+(model-shake-report
+ audit #:metrics '(gain realized-gain return-loss front-to-back front-to-side))
 
-(displayln "\ntrial        gain     return loss     F/B       F/S")
-(for ([trial (in-list trials)] [index (in-naturals)])
-  (define result (trial-measurements trial))
-  (when result
-    (printf "~a~a~a~a~a\n"
-            (~a (if (zero? index) "baseline" (format "variant ~a" index))
-                #:min-width 12)
-            (~r (metric-value result 'gain) #:min-width 9 #:precision 4)
-            (~r (metric-value result 'return-loss) #:min-width 16 #:precision 4)
-            (~r (metric-value result 'front-to-back) #:min-width 10 #:precision 4)
-            (~r (metric-value result 'front-to-side) #:min-width 10 #:precision 4))))
+;; Open the gain distribution interactively after running the file. Change
+;; the metric to any numeric metric retained by the audit:
+;;
+;; (show-model-shake audit #:metric 'gain)
 
 (displayln
  (format "\nExact authored model restored: ~a"
@@ -50,3 +42,8 @@
 ;;   (run-model-shake 'nec2c #:frequency 915 #:degree 0.01
 ;;                    #:segment-count-range '(1.0 2.0)
 ;;                    #:variants 6 #:seed 314159))
+
+
+(show-model-shake audit #:metric 'gain)
+(show-model-shake audit #:metric 'return-loss)
+(show-model-shake audit #:metric 'front-to-back)

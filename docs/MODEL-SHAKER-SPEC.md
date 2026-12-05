@@ -503,7 +503,13 @@ Computation and presentation remain separate:
 (show-model-shake audit)   ; plots
 ```
 
-Scalar metric plots show every valid variant point plus the baseline.
+Scalar metric plots show every valid variant point plus the baseline. Built-in
+NEC2C metrics use stable semantic Y-axis ranges which expand, but do not
+contract, when observations exceed their conventional domain. This prevents a
+small numerical spread from looking artificially dramatic and makes separate
+audits visually comparable. Callers may request tight data bounds or supply an
+explicit range for unusual investigations; unknown custom metrics remain
+data-scaled by default.
 
 ## 7. Development milestones
 

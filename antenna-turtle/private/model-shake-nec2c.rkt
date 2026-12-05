@@ -7,6 +7,7 @@
          "measurement-network.rkt"
          "measurement-power.rkt"
          "measurement-radiation.rkt"
+         "model-shake-failure.rkt"
          "model-scene-snapshot.rkt"
          "nec2c.rkt"
          "optimization-experiment.rkt"
@@ -159,8 +160,14 @@
                                   #:theta-step [theta-step 5]
                                   #:phi-step [phi-step 5])
   (define pattern
-    (nec2c-radiation-grid
-     #:frequency frequency #:theta-step theta-step #:phi-step phi-step))
+    (with-handlers ([exn:fail:nec2c?
+                     (lambda (error)
+                       (raise-model-shake-failure 'solver-failure error))]
+                    [exn:fail?
+                     (lambda (error)
+                       (raise-model-shake-failure 'export-failure error))])
+      (nec2c-radiation-grid
+       #:frequency frequency #:theta-step theta-step #:phi-step phi-step)))
   (define diagnostics (nec2c-pattern-grid-diagnostics pattern))
   (define feeds (nec2c-diagnostics-feedpoints diagnostics))
   (unless (= (length feeds) 1)

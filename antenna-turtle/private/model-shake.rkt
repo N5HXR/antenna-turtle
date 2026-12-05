@@ -6,9 +6,11 @@
          racket/string
          "core.rkt"
          "model-shake-geometry.rkt"
+         "model-shake-failure.rkt"
          "model-shake-nec2c.rkt"
          "model-scene-snapshot.rkt"
          "optimization-experiment.rkt"
+         "optimization-output.rkt"
          "optimization-stage.rkt")
 
 (provide
@@ -20,6 +22,7 @@
  model-shake-audit-variant-trials
  model-shake-audit-successful-variants
  model-shake-audit-failed-attempts
+ (all-from-out "model-shake-failure.rkt")
  (all-from-out "model-shake-geometry.rkt")
  (all-from-out "model-shake-nec2c.rkt"))
 
@@ -154,6 +157,7 @@
                          #:degree [degree 0.01]
                          #:maximum-excursion [maximum-excursion #f]
                          #:silent? [silent? #f]
+                         #:color? [color-mode 'auto]
                          #:store [store (make-memory-experiment-store)])
   (unless (symbol? engine)
     (raise-argument-error 'run-model-shake "symbol?" engine))
@@ -209,6 +213,8 @@
      maximum-excursion))
   (unless (boolean? silent?)
     (raise-argument-error 'run-model-shake "boolean?" silent?))
+  (define use-color?
+    (optimization-color-output? color-mode (current-output-port)))
   (unless (experiment-store? store)
     (raise-argument-error 'run-model-shake "experiment-store?" store))
 
@@ -254,6 +260,10 @@
         (and (eq? engine 'nec2c)
              (lambda (_variant)
                (nec2c-shake-measurement selected-frequency)))))
+  (define (emit line)
+    (unless silent?
+      (displayln
+       (if use-color? (colorize-optimization-output line) line))))
 
   (define space
     (make-parameter-space
@@ -269,6 +279,7 @@
              'attempt-limit attempt-limit
              'degree degree
              'maximum-excursion maximum-excursion
+             'color? color-mode
              'frequency selected-frequency
              'segment-count-range segment-count-range)))
 
@@ -279,42 +290,51 @@
     (with-handlers
         ([exn:fail?
           (lambda (error)
-            (unless silent?
-              (printf "[shake ~a] failed: ~a\n"
-                      (if (model-shake-variant-baseline? variant)
-                          "baseline"
-                          (format "variant ~a" (model-shake-variant-index variant)))
-                      (exn-message error)))
+            (emit
+             (format "[shake ~a] ~a: ~a"
+                     (if (model-shake-variant-baseline? variant)
+                         "baseline"
+                         (format "variant ~a" (model-shake-variant-index variant)))
+                     (if (exn:fail:model-shake? error)
+                         (exn:fail:model-shake-category error)
+                         'measurement-failure)
+                     (exn-message error)))
             (raise error))])
-      (define physical-scene
-        (model-scene-snapshot-update
-         frozen-scene 'wires
-         (lambda (_wires)
-           (apply-physical-shake-plan
-              frozen-wires
-              (model-shake-variant-physical-plan variant)
-              #:grounded? baseline-grounded?
-              #:height baseline-height))))
       (define variant-scene
-        (if (eq? engine 'nec2c)
-            (model-scene-snapshot-update
-             physical-scene 'wires
-             (lambda (wires)
-               (apply-nec2c-shake-plan
-                wires (model-shake-variant-engine-plan variant))))
-            physical-scene))
+        (call-with-model-shake-failure-category
+         'geometry-rejection
+         (lambda ()
+           (define physical-scene
+             (model-scene-snapshot-update
+              frozen-scene 'wires
+              (lambda (_wires)
+                (apply-physical-shake-plan
+                 frozen-wires
+                 (model-shake-variant-physical-plan variant)
+                 #:grounded? baseline-grounded?
+                 #:height baseline-height))))
+           (if (eq? engine 'nec2c)
+               (model-scene-snapshot-update
+                physical-scene 'wires
+                (lambda (wires)
+                  (apply-nec2c-shake-plan
+                   wires (model-shake-variant-engine-plan variant))))
+               physical-scene))))
       (define result
-        (call-with-model-scene-snapshot
-         variant-scene
-         (lambda () (selected-measure variant))))
-      (unless silent?
-        (printf "[shake ~a] ~a\n"
-                (if (model-shake-variant-baseline? variant)
-                    "baseline"
-                    (format "variant ~a" (model-shake-variant-index variant)))
-                (if (measurements? result)
-                    (format-measurements result)
-                    (format "invalid measurement: ~e" result))))
+        (call-with-model-shake-failure-category
+         'measurement-failure
+         (lambda ()
+           (call-with-model-scene-snapshot
+            variant-scene
+            (lambda () (selected-measure variant))))))
+      (emit
+       (format "[shake ~a] ~a"
+               (if (model-shake-variant-baseline? variant)
+                   "baseline"
+                   (format "variant ~a" (model-shake-variant-index variant)))
+               (if (measurements? result)
+                   (format-measurements result)
+                   (format "invalid measurement: ~e" result))))
       result))
 
   (define baseline-candidate
@@ -366,6 +386,7 @@
    engine seed requested-successes attempt-limit
    (trial-id baseline-trial) (map trial-id variant-trials)
    (hasheq 'silent? silent?
+           'color? color-mode
            'degree degree
            'maximum-excursion maximum-excursion
            'frequency selected-frequency

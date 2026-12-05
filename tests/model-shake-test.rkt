@@ -3,10 +3,12 @@
 (require rackunit
          racket/list
          racket/port
+         racket/string
          "../antenna-turtle/private/core.rkt"
          "../antenna-turtle/private/material.rkt"
          "../antenna-turtle/private/model-shake.rkt"
          "../antenna-turtle/private/model-shake-nec2c.rkt"
+         "../antenna-turtle/private/model-shake-view.rkt"
          "../antenna-turtle/private/model-scene-snapshot.rkt"
          "../antenna-turtle/private/optimization-experiment.rkt"
          "../antenna-turtle/private/export-nec2c.rkt")
@@ -120,6 +122,52 @@
          #:variants 1 #:seed 7))))
   (check-regexp-match #rx"\\[shake baseline\\].*quality=100" output)
   (check-regexp-match #rx"\\[shake variant 1\\].*quality=101" output))
+
+(test-case "explicit color mode colorizes live shaker output"
+  (define output
+    (with-output-to-string
+      (lambda ()
+        (run-model-shake
+         'synthetic #:measure (synthetic-measure)
+         #:variants 1 #:seed 7 #:color? #t))))
+  (check-true (string-contains? output "\u001b[36mshake"))
+  (check-true (string-contains? output "\u001b[97m101")))
+
+(test-case "model shaker summarizes arbitrary metrics and failure classes"
+  (define audit
+    (run-model-shake
+     'synthetic #:measure (synthetic-measure #:fail-index 2)
+     #:variants 3 #:attempt-limit 6 #:seed 1729 #:silent? #t))
+  (define summary (summarize-model-shake audit))
+  (check-equal? (model-shake-summary-successful-variants summary) 3)
+  (check-equal? (model-shake-summary-variant-attempts summary) 4)
+  (check-equal? (model-shake-summary-total-attempts summary) 5)
+  (check-equal? (model-shake-summary-failed-attempts summary) 1)
+  (check-equal? (hash-ref (model-shake-summary-failure-counts summary)
+                          'measurement-failure)
+                1)
+  (define quality
+    (findf (lambda (entry)
+             (eq? 'quality (model-shake-metric-summary-name entry)))
+           (model-shake-summary-metrics summary)))
+  (check-equal? (model-shake-metric-summary-baseline quality) 100)
+  (check-equal? (model-shake-metric-summary-median quality) 103)
+  (check-equal? (model-shake-metric-summary-minimum quality) 101)
+  (check-equal? (model-shake-metric-summary-maximum quality) 104)
+  (check-equal?
+   (model-shake-metric-summary-maximum-baseline-deviation quality) 4)
+  (define report
+    (with-output-to-string
+      (lambda () (model-shake-report audit #:metrics '(quality)))))
+  (check-regexp-match
+   #rx"Variants: 3/3 succeeded in 4 variant attempts; 5 total attempts"
+   report)
+  (check-regexp-match #rx"measurement-failure=1" report)
+  (check-regexp-match #rx"quality.*100.*103.*101.*104" report)
+  (check-equal?
+   (map (lambda (entry) (hash-ref entry 'index))
+        (model-shake-metric-data audit 'quality))
+   '(0 1 3 4)))
 
 (test-case "wire snapshot preserves graph identity and edge metadata"
   (build-snapshot-fixture!)
