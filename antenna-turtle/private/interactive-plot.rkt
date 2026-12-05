@@ -5,7 +5,9 @@
 ;; leaving every left-button event to the plot snip unchanged.
 
 (require racket/class
+         racket/format
          racket/gui/base
+         racket/list
          mrlib/snip-canvas
          plot
          plot/snip
@@ -96,6 +98,9 @@
                                #:legend-anchor [legend-anchor 'bottom-right]
                                #:legend-items [legend-items '()]
                                #:legend? [legend? #f]
+                               #:groups [groups #f]
+                               #:group-y-range [group-y-range #f]
+                               #:y-bounds-control? [y-bounds-control? #f]
                                #:axes? [axes? #t]
                                #:cursor-rule? [cursor-rule? #t]
                                #:r-ticks [r-ticks #f]
@@ -105,6 +110,13 @@
      'show-interactive-plot "(or/c 'light 'dark)" theme))
   (unless (boolean? legend?)
     (raise-argument-error 'show-interactive-plot "boolean?" legend?))
+  (unless (boolean? y-bounds-control?)
+    (raise-argument-error
+     'show-interactive-plot "boolean?" y-bounds-control?))
+  (when (and y-bounds-control? (not (and groups group-y-range)))
+    (raise-arguments-error
+     'show-interactive-plot
+     "Y-bound controls require selectable groups and a range procedure"))
   (define dark? (eq? theme 'dark))
   (define background (if dark? "black" "white"))
   (define foreground (if dark? "white" "black"))
@@ -127,7 +139,35 @@
          [parent root]
          [background background]
          [foreground foreground]))
+  (define group-enabled (make-hash))
+  (when groups
+    (for ([group (in-list groups)])
+      (hash-set! group-enabled (hash-ref group 'key) #t)))
+  (define (enabled-groups)
+    (if groups
+        (filter (lambda (group)
+                  (hash-ref group-enabled (hash-ref group 'key) #f))
+                groups)
+        '()))
+  (define (active-renderers)
+    (if groups
+        (append-map (lambda (group) (hash-ref group 'renderers))
+                    (enabled-groups))
+        renderer-tree))
+  (define (active-series)
+    (if groups
+        (filter-map (lambda (group) (hash-ref group 'series #f))
+                    (enabled-groups))
+        series))
+  (define fixed-group-y-range
+    (and y-bounds-control? (group-y-range (enabled-groups))))
+  (define (active-y-range)
+    (cond
+      [y-bounds-control? fixed-group-y-range]
+      [(and groups group-y-range) (group-y-range (enabled-groups))]
+      [else #f]))
   (define (make-snip requested-width requested-height)
+    (define dynamic-range (active-y-range))
     (parameterize ([plot-background background]
                    [plot-foreground foreground]
                    [plot-legend-font-size (* 0.6 (plot-font-size))]
@@ -136,7 +176,7 @@
                    [plot-x-far-axis? axes?]
                    [plot-y-far-axis? axes?]
                    [plot-r-ticks (or r-ticks (plot-r-ticks))])
-      (plot-snip renderer-tree
+      (plot-snip (active-renderers)
                  #:width requested-width
                  #:height requested-height
                  #:title title
@@ -144,25 +184,58 @@
                  #:y-label y-label
                  #:x-min x-min
                  #:x-max x-max
-                 #:y-min y-min
-                 #:y-max y-max
+                 #:y-min (if (and groups group-y-range)
+                             (and dynamic-range (first dynamic-range))
+                             y-min)
+                 #:y-max (if (and groups group-y-range)
+                             (and dynamic-range (second dynamic-range))
+                             y-max)
                  #:aspect-ratio aspect-ratio
                  ;; Legends live in a separate collapsible panel so neither
                  ;; their size nor their visibility can cover plotted data.
                  #:legend-anchor 'no-legend)))
-  (new data-cursor-canvas%
-       [parent main]
-       [make-snip make-snip]
-       [series series]
-       [label-proc label-proc]
-       [status-canvas status]
-       [cursor-rule? cursor-rule?]
-       [cursor-fill-color background])
+  (define plot-canvas #f)
+  (define (new-plot-canvas!)
+    (set! plot-canvas
+          (new data-cursor-canvas%
+               [parent main]
+               [make-snip make-snip]
+               [series (active-series)]
+               [label-proc label-proc]
+               [status-canvas status]
+               [cursor-rule? cursor-rule?]
+               [cursor-fill-color background])))
+  (define (refresh-plot!)
+    (when plot-canvas
+      (define previous plot-canvas)
+      (send main change-children
+            (lambda (children) (remq previous children))))
+    (new-plot-canvas!)
+    ;; A newly created child is appended after the legend. Keep the plot at the
+    ;; left so toggling a series does not rearrange the window.
+    (send main change-children
+          (lambda (children)
+            (cons plot-canvas (remq plot-canvas children)))))
+  (new-plot-canvas!)
   (define legend-panel
     (and (pair? legend-items)
          (make-legend-panel main legend-items
                             #:background background
-                            #:foreground foreground)))
+                            #:foreground foreground
+                            #:selectable? (and groups #t)
+                            #:selected?
+                            (lambda (item)
+                              (if groups
+                                  (hash-ref group-enabled
+                                            (plot-legend-item-label item) #t)
+                                  #t))
+                            #:on-toggle
+                            (lambda (item enabled?)
+                              (when groups
+                                (hash-set! group-enabled
+                                           (plot-legend-item-label item)
+                                           enabled?)
+                                (refresh-plot!))))))
   (when legend-panel
     (set-container-child-visible! main legend-panel legend?))
   (define controls
@@ -170,6 +243,57 @@
          [parent root]
          [alignment '(right center)]
          [stretchable-height #f]))
+  (define y-min-field #f)
+  (define y-max-field #f)
+  (define (bound-text value)
+    (~r value #:precision 6))
+  (define (update-bound-fields!)
+    (when (and y-min-field y-max-field fixed-group-y-range)
+      (send y-min-field set-value (bound-text (first fixed-group-y-range)))
+      (send y-max-field set-value (bound-text (second fixed-group-y-range)))))
+  (define (valid-bound-value value)
+    (and (real? value) (rational? value)))
+  (when y-bounds-control?
+    (set! y-min-field
+          (new text-field%
+               [parent controls]
+               [label "Y min"]
+               [init-value (bound-text (first fixed-group-y-range))]
+               [min-width 120]
+               [stretchable-width #f]))
+    (set! y-max-field
+          (new text-field%
+               [parent controls]
+               [label "Y max"]
+               [init-value (bound-text (second fixed-group-y-range))]
+               [min-width 120]
+               [stretchable-width #f]))
+    (new button%
+         [parent controls]
+         [label "Apply"]
+         [callback
+          (lambda (_control _event)
+            (define low (string->number (send y-min-field get-value)))
+            (define high (string->number (send y-max-field get-value)))
+            (if (and (valid-bound-value low)
+                     (valid-bound-value high)
+                     (< low high))
+                (begin
+                  (set! fixed-group-y-range (list low high))
+                  (refresh-plot!))
+                (send status set-content
+                      (list "Y bounds must be finite numbers with minimum < maximum."
+                            "The current plot range was not changed."))))])
+    (new button%
+         [parent controls]
+         [label "Fit visible"]
+         [callback
+          (lambda (_control _event)
+            (define fitted (group-y-range (enabled-groups)))
+            (when fitted
+              (set! fixed-group-y-range fitted)
+              (update-bound-fields!)
+              (refresh-plot!)))]))
   (when legend-panel
     (new check-box%
          [parent controls]

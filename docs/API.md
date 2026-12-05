@@ -4578,7 +4578,7 @@ not optimize, rank, or repair the design.
 
 ```racket
 (define audit
-  (run-model-shake
+  (model-shake
    'nec2c
    #:frequency 915
    #:degree 0.01
@@ -4588,7 +4588,28 @@ not optimize, rank, or repair the design.
 
 (model-shake-report audit)
 (show-model-shake audit #:metric 'realized-gain)
+(show-model-shake-comparison audit)
 ```
+
+`model-shake` is the concise form. If `#:measure` is supplied, its value is a
+measurement expression evaluated separately while each baseline or shaken
+scene is installed. The expression need not be wrapped in a procedure:
+
+```racket
+(define audit
+  (model-shake
+   'nec2c
+   #:variants 12
+   #:measure
+   (let ([sweep (nec2c-vswr-sweep 800 1000)])
+     (measurements
+      (metric 'return-loss-at-915 (return-loss-at sweep 915) #:units 'dB)
+      (attachment 'sweep sweep)))))
+```
+
+Use `run-model-shake` when the measurement needs the transparent variant
+descriptor or when constructing higher-level audit tools. It accepts a
+one-argument callback instead of a measurement expression.
 
 The authored scene is captured once and restored exactly after every attempt.
 Each eligible straight wire receives independent endpoint displacement and a
@@ -4604,10 +4625,10 @@ export failure, or solver failure. `#:silent? #t` suppresses progress and
 
 ### Custom measurements
 
-Supply a one-argument procedure with `#:measure` when the standard scalar
-NEC2C audit is not the desired experiment. The argument is the installed
-`model-shake-variant`; ordinary model and simulator functions see that exact
-variant. Return the same open-ended `measurements` value used by the optimizer:
+At the expert layer, supply a one-argument procedure to `run-model-shake` when
+the measurement needs the installed `model-shake-variant`. Ordinary model and
+simulator functions see that exact variant. Return the same open-ended
+`measurements` value used by the optimizer:
 
 ```racket
 (define audit
@@ -4640,6 +4661,18 @@ explicit range:
 ```racket
 (show-model-shake audit #:metric 'return-loss #:y-range '(0 20))
 ```
+
+`show-model-shake-comparison` overlays every numeric measurement in one
+overview. Each metric uses a distinct color family; its filled point at variant
+zero and matching dotted rule show the baseline, while smaller filled points
+show shaken variants. The shared Y axis fits the observed values with a small
+margin and remains fixed while series are toggled. Every metric row in the
+legend has a checkbox. `Y min` and `Y max` accept explicit numeric bounds;
+`Apply` redraws with those bounds, while `Fit visible` deliberately refits the
+axis to only the currently selected measurements.
+Restrict the initial view with
+`#:metrics '(gain return-loss front-to-back)`, or use the same `#:y-range`
+options as the single-metric plot.
 
 ## 18. Command-Line and Build API
 

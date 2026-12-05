@@ -105,7 +105,10 @@
 
 (define (make-legend-panel parent items
                            #:background [background "white"]
-                           #:foreground [_foreground "black"])
+                           #:foreground [_foreground "black"]
+                           #:selectable? [selectable? #f]
+                           #:selected? [selected? (lambda (_item) #t)]
+                           #:on-toggle [on-toggle void])
   (define holder
     (new group-box-panel%
          [parent parent]
@@ -127,8 +130,17 @@
     ;; Use the platform label color here. Unlike the custom-drawn status
     ;; canvas, this panel has the platform's ordinary control background and
     ;; should follow its light/dark theme automatically.
-    (new message%
-         [parent row]
-         [label (format "~a" (plot-legend-item-label item))]
-         [stretchable-width #f]))
+    (if selectable?
+        (new check-box%
+             [parent row]
+             [label (format "~a" (plot-legend-item-label item))]
+             [value (selected? item)]
+             [callback
+              (lambda (control _event)
+                (on-toggle item (send control get-value)))]
+             [stretchable-width #f])
+        (new message%
+             [parent row]
+             [label (format "~a" (plot-legend-item-label item))]
+             [stretchable-width #f])))
   holder)

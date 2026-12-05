@@ -125,6 +125,32 @@
   (check-regexp-match #rx"\\[shake baseline\\].*quality=100" output)
   (check-regexp-match #rx"\\[shake variant 1\\].*quality=101" output))
 
+(test-case "easy model-shake form defers its measurement expression"
+  (reset-model!)
+  (call-with-wire (lambda () (forward 1)))
+  (define evaluations 0)
+  (define installed-edge-counts '())
+  (define audit
+    (model-shake
+     'synthetic
+     #:variants 2
+     #:degree 0
+     #:seed 2026
+     #:silent? #t
+     #:measure
+     (begin
+       (set! evaluations (add1 evaluations))
+       (set! installed-edge-counts
+             (cons (length (model-edges)) installed-edge-counts))
+       (measurements (metric 'observation evaluations)))))
+  (check-equal? evaluations 3)
+  (check-equal? installed-edge-counts '(1 1 1))
+  (check-equal?
+   (map (lambda (trial)
+          (metric-value (trial-measurements trial) 'observation))
+        (model-shake-audit-attempts audit))
+   '(1 2 3)))
+
 (test-case "explicit color mode colorizes live shaker output"
   (define output
     (with-output-to-string

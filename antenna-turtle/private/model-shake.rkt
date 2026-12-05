@@ -13,9 +13,12 @@
          "optimization-output.rkt"
          "optimization-stage.rkt")
 
+(require (for-syntax racket/base))
+
 (provide
  (struct-out model-shake-variant)
  (struct-out model-shake-audit)
+ model-shake
  run-model-shake
  model-shake-audit-baseline-trial
  model-shake-audit-attempts
@@ -25,6 +28,44 @@
  (all-from-out "model-shake-failure.rkt")
  (all-from-out "model-shake-geometry.rkt")
  (all-from-out "model-shake-nec2c.rkt"))
+
+;; Easy mode deliberately accepts a measurement expression rather than a
+;; callback.  Rewriting only that keyword keeps all ordinary keyword behavior
+;; in run-model-shake while ensuring the solver expression is evaluated once
+;; for each installed realization, not while the audit is being configured.
+(begin-for-syntax
+  (define (model-shake-easy-arguments stx arguments)
+    (let loop ([remaining arguments] [rewritten '()] [saw-measure? #f])
+      (cond
+        [(null? remaining) (reverse rewritten)]
+        [else
+         (define keyword-stx (car remaining))
+         (define keyword (syntax-e keyword-stx))
+         (unless (keyword? keyword)
+           (raise-syntax-error
+            'model-shake "expected a keyword option" stx keyword-stx))
+         (when (null? (cdr remaining))
+           (raise-syntax-error
+            'model-shake "option is missing its value" stx keyword-stx))
+         (define value-stx (cadr remaining))
+         (when (and (eq? keyword '#:measure) saw-measure?)
+           (raise-syntax-error
+            'model-shake "duplicate #:measure option" stx keyword-stx))
+         (loop
+          (cddr remaining)
+          (cons (if (eq? keyword '#:measure)
+                    #`(lambda (_model-shake-variant) #,value-stx)
+                    value-stx)
+                (cons keyword-stx rewritten))
+          (or saw-measure? (eq? keyword '#:measure)))]))))
+
+(define-syntax (model-shake stx)
+  (syntax-case stx ()
+    [(_ engine option ...)
+     (with-syntax ([(rewritten-option ...)
+                    (model-shake-easy-arguments
+                     stx (syntax->list #'(option ...)))])
+       #'(run-model-shake engine rewritten-option ...))]))
 
 ;; Public shaker vocabulary wraps the optimizer experiment substrate without
 ;; exposing ranking, incumbent, or fitness concepts to robustness audits.

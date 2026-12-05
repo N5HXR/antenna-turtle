@@ -307,7 +307,7 @@ and once for every valid variant:
    #:variants 24
    #:seed 314159))
 
-(show-model-shake-report audit)
+(model-shake-report audit)
 ```
 
 `model-shake` is therefore a syntactic convenience, like the optimizer easy
@@ -625,6 +625,24 @@ differential port fixtures remain straight and single-segment. Auxiliary scene
 providers rebuild lumped elements, ports, TL/NT networks, and coax declarations
 against the installed graph rather than retaining references into the authored
 graph.
+
+### Milestone 7 — Easy form and release integration
+
+- Add the public `model-shake` syntactic convenience promised by the API,
+  evaluating `#:measure` once inside every installed realization.
+- Retain `run-model-shake` as the expert callback layer for code that needs the
+  variant descriptor.
+- Convert the small NEC2C Yagi acceptance example to the easy form and run the
+  complete regression suite before release.
+- Add a combined measurement overview with metric-specific colors, baseline
+  references, variant points, and a shared axis large enough for every series.
+- Verify the public language exports, API examples, deterministic rerun, and
+  exact authored-scene restoration together rather than only in private-module
+  tests.
+
+User exercise: run `examples/model-shake-nec2c.rkt` unchanged, inspect its live
+trial output and three standard plots, rerun with the recorded seed, and
+confirm that the concise form leaves the authored three-element Yagi in place.
 
 ## 8. Non-goals for the Revision 2 build
 

@@ -19,7 +19,8 @@
  model-shake-report
  show-model-shake-report
  model-shake-metric-data
- show-model-shake)
+ show-model-shake
+ show-model-shake-comparison)
 
 (struct model-shake-metric-summary
   (name units baseline median minimum maximum maximum-baseline-deviation
@@ -61,6 +62,12 @@
    'network-loss         (metric-axis-policy 0.0 1.0 0.1)
    'power-closure-error  (metric-axis-policy -0.05 0.05 0.01)))
 
+;; Deliberately use distinct hue families rather than shades of one hue.  The
+;; palette repeats only after ten simultaneous measurements.
+(define comparison-colors
+  '("steelblue" "firebrick" "darkgreen" "darkorange" "purple"
+    "teal" "saddlebrown" "deeppink" "olive" "slategray"))
+
 (define (expanded-semantic-range policy values)
   (define low (metric-axis-policy-minimum policy))
   (define high (metric-axis-policy-maximum policy))
@@ -84,6 +91,38 @@
 (define (resolve-y-range who requested metric-name values)
   (cond
     [(eq? requested 'auto) (automatic-y-range metric-name values)]
+    [(eq? requested 'tight) #f]
+    [(and (list? requested)
+          (= (length requested) 2)
+          (andmap finite-real? requested)
+          (< (first requested) (second requested)))
+     requested]
+    [else
+     (raise-argument-error
+      who
+      "(or/c 'auto 'tight (list/c finite-real? finite-real?)) with increasing bounds"
+      requested)]))
+
+(define (padded-data-range values)
+  (define low (apply min values))
+  (define high (apply max values))
+  (define span (- high low))
+  (define padding
+    (if (positive? span)
+        (* span 0.05)
+        (max 1.0 (* (abs low) 0.05))))
+  (list (- low padding) (+ high padding)))
+
+(define (combined-automatic-y-range named-values)
+  ;; A combined view is an overview of this audit, not a comparison against
+  ;; the conventional domain of each individual metric. Using the observed
+  ;; union keeps a low-valued cluster legible even when one metric (such as
+  ;; reactance) has a much broader single-metric semantic viewport.
+  (padded-data-range (append-map cdr named-values)))
+
+(define (resolve-combined-y-range who requested named-values)
+  (cond
+    [(eq? requested 'auto) (combined-automatic-y-range named-values)]
     [(eq? requested 'tight) #f]
     [(and (list? requested)
           (= (length requested) 2)
@@ -400,6 +439,141 @@
    #:y-max (and y-range (second y-range))
    #:legend? #t))
 
+(define (show-model-shake-comparison audit
+                                     #:metrics [requested-metrics #f]
+                                     #:title [requested-title #f]
+                                     #:y-range [requested-y-range 'auto]
+                                     #:legend? [legend? #t])
+  (unless (model-shake-audit? audit)
+    (raise-argument-error
+     'show-model-shake-comparison "model-shake-audit?" audit))
+  (unless (boolean? legend?)
+    (raise-argument-error 'show-model-shake-comparison "boolean?" legend?))
+  (define summary (summarize-model-shake audit))
+  (define available
+    (map model-shake-metric-summary-name
+         (model-shake-summary-metrics summary)))
+  (define selected
+    (cond
+      [(not requested-metrics) available]
+      [else
+       (unless (and (list? requested-metrics)
+                    (pair? requested-metrics)
+                    (andmap symbol? requested-metrics))
+         (raise-argument-error
+          'show-model-shake-comparison "non-empty (listof symbol?) or #f"
+          requested-metrics))
+       (for/list ([name (in-list requested-metrics)])
+         (unless (member name available)
+           (raise-arguments-error
+            'show-model-shake-comparison
+            "audit has no numeric metric with this name"
+            "metric" name))
+         name)]))
+  (unless (pair? selected)
+    (raise-user-error 'show-model-shake-comparison
+                      "the audit has no numeric metrics to plot"))
+  (define series-data
+    (for/list ([name (in-list selected)] [index (in-naturals)])
+      (define data (model-shake-metric-data audit name))
+      (define summary-entry
+        (findf (lambda (entry)
+                 (eq? name (model-shake-metric-summary-name entry)))
+               (model-shake-summary-metrics summary)))
+      (define units (model-shake-metric-summary-units summary-entry))
+      (define label
+        (if units (format "~a (~a)" name units) (format "~a" name)))
+      (define points*
+        (for/list ([entry (in-list data)])
+          (vector (hash-ref entry 'index)
+                  (hash-ref entry 'value)
+                  (hash-ref entry 'kind))))
+      (list name units label (list-ref comparison-colors
+                                       (modulo index
+                                               (length comparison-colors)))
+            points*)))
+  (unless (ormap (lambda (entry) (pair? (rest (fifth entry)))) series-data)
+    (raise-user-error 'show-model-shake-comparison
+                      "the audit has no successful variants to plot"))
+  (define named-values
+    (for/list ([entry (in-list series-data)])
+      (cons (first entry)
+            (map (lambda (point) (vector-ref point 1)) (fifth entry)))))
+  (define cursor-series*
+    (for/list ([entry (in-list series-data)])
+      (cursor-series (third entry) (fifth entry) (fourth entry))))
+  (define (entry-renderers entry)
+    (define color (fourth entry))
+    (define points* (fifth entry))
+    (define baseline-point (first points*))
+    (define variant-points (rest points*))
+    (define (xy point) (vector (vector-ref point 0) (vector-ref point 1)))
+    (append
+     (if (pair? variant-points)
+         (list (points (map xy variant-points)
+                       #:color color #:fill-color color
+                       #:sym 'fullcircle5 #:size 4))
+         '())
+     (list
+      (points (list (xy baseline-point)) #:color color #:fill-color color
+              #:sym 'fullcircle5 #:size 6)
+      (hrule (vector-ref baseline-point 1)
+             #:color color #:style 'dot #:width 1 #:alpha 0.35))))
+  (define groups
+    (for/list ([entry (in-list series-data)]
+               [series (in-list cursor-series*)])
+      (hasheq 'key (third entry)
+              'name (first entry)
+              'values (map (lambda (point) (vector-ref point 1))
+                           (fifth entry))
+              'renderers (entry-renderers entry)
+              'series series)))
+  (define renderer-tree (append-map (lambda (group) (hash-ref group 'renderers))
+                                    groups))
+  (define (visible-y-range visible-groups)
+    (if (null? visible-groups)
+        '(0.0 1.0)
+        (resolve-combined-y-range
+         'show-model-shake-comparison requested-y-range
+         (for/list ([group (in-list visible-groups)])
+           (cons (hash-ref group 'name) (hash-ref group 'values))))))
+  (define maximum-index
+    (apply max
+           (append-map
+            (lambda (entry) (map (lambda (point) (vector-ref point 0))
+                                 (fifth entry)))
+            series-data)))
+  (define units (remove-duplicates (map second series-data) equal?))
+  ((interactive-plot-procedure)
+   renderer-tree
+   cursor-series*
+   (lambda (series point)
+     (format "~a | ~a ~a | ~a"
+             (if (eq? (vector-ref point 2) 'baseline)
+                 "baseline"
+                 (format "variant ~a" (vector-ref point 0)))
+             (cursor-series-label series)
+             (vector-ref point 1)
+             (if (eq? (vector-ref point 2) 'baseline)
+                 "reference"
+                 "measurement")))
+   #:title (or requested-title "Model Shaker: all measurements")
+   #:x-label "variant index"
+   #:y-label (cond
+               [(and (= (length units) 1) (first units))
+                (format "measurement (~a)" (first units))]
+               [(= (length units) 1) "measurement value"]
+               [else "measurement value (mixed units)"])
+   #:x-min -0.5
+   #:x-max (+ maximum-index 0.5)
+   #:legend-items
+   (for/list ([entry (in-list series-data)])
+     (plot-legend-item (third entry) (fourth entry) 'solid 'line))
+   #:groups groups
+   #:group-y-range visible-y-range
+   #:y-bounds-control? (not (eq? requested-y-range 'tight))
+   #:legend? legend?))
+
 (module+ test
   (require rackunit)
 
@@ -411,5 +585,13 @@
   (check-equal? (automatic-y-range 'reactance '(-121.0 101.0))
                 '(-140.0 120.0))
   (check-false (automatic-y-range 'custom-quality '(99.0 101.0)))
+  (define combined-range
+    (combined-automatic-y-range
+     '((gain 8.2 8.6) (return-loss 6.0 42.0) (vswr 1.2 2.0))))
+  (check-= (first combined-range) -0.84 1e-12)
+  (check-= (second combined-range) 44.04 1e-12)
+  (check-equal?
+   (combined-automatic-y-range '((custom-quality 99.0 101.0)))
+   '(98.9 101.1))
   (check-equal? (resolve-y-range 'test '(0 12) 'gain '(8.0)) '(0 12))
   (check-false (resolve-y-range 'test 'tight 'gain '(8.0))))

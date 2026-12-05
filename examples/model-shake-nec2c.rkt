@@ -15,12 +15,12 @@
   (with-wire (spread left 0.43)))
 
 (define audit
-  (run-model-shake
+  (model-shake
    'nec2c
    #:frequency 915
    #:degree 0.01
    #:segment-count-range '(1.0 2.0)
-   #:variants 6
+   #:variants 32
    #:seed 314159))
 
 (model-shake-report
@@ -39,11 +39,13 @@
 ;; run and compare trial measurements and each variant's physical/engine plan:
 ;;
 ;; (define repeated
-;;   (run-model-shake 'nec2c #:frequency 915 #:degree 0.01
+;;   (model-shake 'nec2c #:frequency 915 #:degree 0.01
 ;;                    #:segment-count-range '(1.0 2.0)
 ;;                    #:variants 6 #:seed 314159))
 
 
-(show-model-shake audit #:metric 'gain)
-(show-model-shake audit #:metric 'return-loss)
-(show-model-shake audit #:metric 'front-to-back)
+(show-model-shake-comparison audit)
+
+;; Individual metric views remain useful when measurements with very different
+;; scales share the overview:
+;; (show-model-shake audit #:metric 'gain)
