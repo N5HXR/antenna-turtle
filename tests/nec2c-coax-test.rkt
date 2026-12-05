@@ -6,6 +6,8 @@
          "../antenna-turtle/main.rkt"
          (only-in "../antenna-turtle/private/export-nec2c.rkt"
                   write-nec2c-deck)
+         "../antenna-turtle/private/model-scene-snapshot.rkt"
+         "../antenna-turtle/private/model-shake-geometry.rkt"
          (only-in "../antenna-turtle/private/view.rkt"
                   model->plot-renderers))
 
@@ -236,6 +238,38 @@
   (build-coax-fed-dipole)
   (check-exn #rx"does not support transmission lines with dielectric volumes"
              (lambda () (deck-text #:dielectric-resource "mesh.json"))))
+
+(test-case "coax scene attachments survive bowed shaker variants"
+  (build-coax-fed-dipole)
+  (define frozen-scene (capture-model-scene))
+  (define frozen-wires (model-scene-snapshot-ref frozen-scene 'wires))
+  (apply-physical-shake-plan
+   frozen-wires (make-physical-shake-plan frozen-wires 314159 1 0.01 #f)
+   #:grounded? #t #:height (model-height))
+  (define saw-variant? #f)
+  (define baseline-length #f)
+  (define variant-length #f)
+  (run-model-shake
+   'nec2c #:variants 1 #:degree 0.01 #:seed 314159 #:silent? #t
+   #:measure
+   (lambda (variant)
+     (define coax (first (model-wire-coaxes)))
+     (define routed-length
+       (wire-transmission-line-physical-length
+        (wire-coax-declaration-line coax)))
+     (if (model-shake-variant-baseline? variant)
+         (set! baseline-length routed-length)
+         (set! variant-length routed-length))
+     (define ports (model-wire-ports))
+     (check-not-false (memq (wire-coax-declaration-input-port coax) ports))
+     (check-not-false (memq (wire-coax-declaration-output-port coax) ports))
+     (for ([edge (in-list (wire-coax-declaration-shield-edges coax))])
+       (check-not-false (memq edge (model-edges))))
+     (check-regexp-match #rx"(?m:^TL )" (deck-text))
+     (unless (model-shake-variant-baseline? variant) (set! saw-variant? #t))
+     (measurements (metric 'quality 1))))
+  (check-true saw-variant?)
+  (check-not-equal? baseline-length variant-length))
 
 (define integration-executable
   (or (getenv "NEC2C") (find-executable-path "nec2c")))

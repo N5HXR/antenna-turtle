@@ -33,13 +33,59 @@
 (register-model-reset-hook! clear-wire-lumped-elements)
 (register-wire-clear-hook! clear-wire-lumped-elements)
 
+(struct captured-wire-lumped-element (element vertex-id) #:transparent)
+
+(define (capture-wire-lumped-elements)
+  (define tolerance (max (snap-length) 1e-12))
+  (for/list ([element (in-list (model-wire-lumped-elements))])
+    (define matches
+      (for/list ([model-vertex (in-list (model-vertices))]
+                 #:when
+                 (<= (sqrt
+                      (+ (sqr (- (point3-x (wire-lumped-element-center element))
+                                 (point3-x (vertex-point model-vertex))))
+                         (sqr (- (point3-y (wire-lumped-element-center element))
+                                 (point3-y (vertex-point model-vertex))))
+                         (sqr (- (point3-z (wire-lumped-element-center element))
+                                 (point3-z (vertex-point model-vertex))))))
+                     tolerance))
+        model-vertex))
+    (unless (= (length matches) 1)
+      (raise-arguments-error
+       'capture-model-scene
+       "wire lumped element must resolve to one stable attachment vertex"
+       "element" (wire-lumped-element-name element)
+       "matching vertices" (length matches)))
+    (captured-wire-lumped-element element (vertex-id (first matches)))))
+
+(define (install-wire-lumped-elements captured thunk)
+  (define vertices-by-id
+    (for/hash ([model-vertex (in-list (model-vertices))])
+      (values (vertex-id model-vertex) model-vertex)))
+  (define installed
+    (for/list ([entry (in-list captured)])
+      (define element (captured-wire-lumped-element-element entry))
+      (define model-vertex
+        (hash-ref
+         vertices-by-id (captured-wire-lumped-element-vertex-id entry)
+         (lambda ()
+           (raise-arguments-error
+            'call-with-model-scene-snapshot
+            "lumped-element attachment vertex is absent from the variant"
+            "element" (wire-lumped-element-name element)
+            "vertex id" (captured-wire-lumped-element-vertex-id entry)))))
+      (struct-copy wire-lumped-element element
+                   [center (vertex-point model-vertex)])))
+  (parameterize ([current-wire-lumped-elements installed])
+    (thunk)))
+
 (register-model-scene-provider!
  (model-scene-provider
   'wire-lumped-elements
   (lambda () (pair? (model-wire-lumped-elements)))
-  model-wire-lumped-elements
-  (lambda (_state thunk) (thunk))
-  #f))
+  capture-wire-lumped-elements
+  install-wire-lumped-elements
+  #t))
 
 (define (finite-real? value)
   (and (real? value) (rational? value)))

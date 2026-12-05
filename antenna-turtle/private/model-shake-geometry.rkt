@@ -7,6 +7,7 @@
 
 (provide
  (struct-out model-shake-vertex-offset)
+ (struct-out model-shake-edge-bow)
  (struct-out model-shake-physical-plan)
  make-baseline-physical-plan
  make-physical-shake-plan
@@ -16,8 +17,12 @@
   (vertex-id baseline-point offset limit fixed-reason)
   #:transparent)
 
+(struct model-shake-edge-bow
+  (edge-id baseline-midpoint offset limit fixed-reason)
+  #:transparent)
+
 (struct model-shake-physical-plan
-  (kind seed variant-index degree maximum-excursion vertex-offsets)
+  (kind seed variant-index degree maximum-excursion vertex-offsets edge-bows)
   #:transparent)
 
 (define hash-mask #xFFFFFFFFFFFFFFFF)
@@ -82,8 +87,57 @@
              (* radial xy (sin phi))
              (* radial z))]))
 
+(define (point-length point)
+  (sqrt (squared-length point)))
+
+(define (point-normalize point)
+  (define length (point-length point))
+  (and (positive? length) (point* point (/ 1.0 length))))
+
+(define (edge-midpoint edge)
+  (point* (point+ (vertex-point (wire-edge-start edge))
+                  (vertex-point (wire-edge-end edge)))
+          0.5))
+
+(define (perpendicular-bow-offset seed index edge limit)
+  (cond
+    [(zero? limit) (point3 0 0 0)]
+    [else
+     (define axis
+       (point-normalize
+        (point- (vertex-point (wire-edge-end edge))
+                (vertex-point (wire-edge-start edge)))))
+     (define theta
+       (* 2.0 pi (unit-sample seed index 'bow (wire-edge-id edge) 'theta)))
+     ;; Choose a stable perpendicular basis without favoring a model axis.
+     (define helper
+       (if (< (abs (point3-z axis)) 0.9)
+           (point3 0 0 1)
+           (point3 0 1 0)))
+     (define first
+       (point-normalize
+        (point3 (- (* (point3-y axis) (point3-z helper))
+                   (* (point3-z axis) (point3-y helper)))
+                (- (* (point3-z axis) (point3-x helper))
+                   (* (point3-x axis) (point3-z helper)))
+                (- (* (point3-x axis) (point3-y helper))
+                   (* (point3-y axis) (point3-x helper))))))
+     (define second
+       (point3 (- (* (point3-y axis) (point3-z first))
+                  (* (point3-z axis) (point3-y first)))
+               (- (* (point3-z axis) (point3-x first))
+                  (* (point3-x axis) (point3-z first)))
+               (- (* (point3-x axis) (point3-y first))
+                  (* (point3-y axis) (point3-x first)))))
+     (define radius
+       (* limit
+          (sqrt (unit-sample seed index 'bow (wire-edge-id edge) 'radius))))
+     (point* (point+ (point* first (cos theta))
+                     (point* second (sin theta)))
+             radius)]))
+
 (define (make-baseline-physical-plan seed)
-  (model-shake-physical-plan 'baseline seed 0 0 #f '()))
+  (model-shake-physical-plan 'baseline seed 0 0 #f '() '()))
 
 (define (make-physical-shake-plan wire-snapshot seed index degree
                                   maximum-excursion
@@ -135,8 +189,25 @@
            (uniform-ball-offset seed index (vertex-id vertex) limit))
        limit
        reason)))
+  (define bows
+    (for/list ([edge (in-list (antenna-model-edges model))])
+      (define protected? (wire-edge-shake-protected? edge))
+      (define local-limit (* degree (edge-length edge)))
+      (define limit
+        (if maximum-excursion
+            (min local-limit maximum-excursion)
+            local-limit))
+      (model-shake-edge-bow
+       (wire-edge-id edge)
+       (edge-midpoint edge)
+       (if protected?
+           (point3 0 0 0)
+           (perpendicular-bow-offset seed index edge limit))
+       limit
+       (and protected? 'protected-edge))))
   (model-shake-physical-plan
-   'vertex-displacement seed index degree maximum-excursion offsets))
+   'vertex-displacement-and-bow seed index degree maximum-excursion
+   offsets bows))
 
 (define (offset-by-id plan)
   (for/hash ([entry (in-list
@@ -199,34 +270,54 @@
        (/ (wire-edge-diameter second) 2)))
   (<= distance-squared (* radius-sum radius-sum)))
 
-(define (edge-map model)
-  (for/hash ([edge (in-list (antenna-model-edges model))])
-    (values (wire-edge-id edge) edge)))
+(define (authored-edge-id edge)
+  (wire-edge-provenance-authored-id (wire-edge-provenance-of edge)))
+
+(define (edges-by-authored-id model)
+  (for/fold ([groups (hash)]) ([edge (in-list (antenna-model-edges model))])
+    (hash-update groups (authored-edge-id edge)
+                 (lambda (existing) (append existing (list edge))) '())))
+
+(define (group-vertex-degrees edges)
+  (for/fold ([degrees (hash)]) ([edge (in-list edges)])
+    (hash-update
+     (hash-update degrees (vertex-id (wire-edge-start edge)) add1 0)
+     (vertex-id (wire-edge-end edge)) add1 0)))
 
 (define (validate-topology! baseline variant)
-  (define baseline-edges (edge-map baseline))
-  (define variant-edges (edge-map variant))
-  (unless (equal? (sort (hash-keys baseline-edges) <)
-                  (sort (hash-keys variant-edges) <))
-    (error 'model-shake "wire edge identity changed during perturbation"))
-  (for ([(id baseline-edge) (in-hash baseline-edges)])
-    (define variant-edge (hash-ref variant-edges id))
-    (unless (and (= (vertex-id (wire-edge-start baseline-edge))
-                    (vertex-id (wire-edge-start variant-edge)))
-                 (= (vertex-id (wire-edge-end baseline-edge))
-                    (vertex-id (wire-edge-end variant-edge))))
-      (error 'model-shake "wire ~a changed its logical endpoints" id)))
-  (define ids (sort (hash-keys baseline-edges) <))
+  (define baseline-groups (edges-by-authored-id baseline))
+  (define variant-groups (edges-by-authored-id variant))
+  (unless (equal? (sort (hash-keys baseline-groups) <)
+                  (sort (hash-keys variant-groups) <))
+    (error 'model-shake "authored wire identity changed during perturbation"))
+  (for ([(id baseline-list) (in-hash baseline-groups)])
+    (define baseline-edge (first baseline-list))
+    (define variant-edges (hash-ref variant-groups id))
+    (define degrees (group-vertex-degrees variant-edges))
+    (define start-id (vertex-id (wire-edge-start baseline-edge)))
+    (define end-id (vertex-id (wire-edge-end baseline-edge)))
+    (unless (and (= (hash-ref degrees start-id 0) 1)
+                 (= (hash-ref degrees end-id 0) 1)
+                 (for/and ([(vertex-id degree) (in-hash degrees)])
+                   (or (and (or (= vertex-id start-id) (= vertex-id end-id))
+                            (= degree 1))
+                       (and (not (or (= vertex-id start-id) (= vertex-id end-id)))
+                            (= degree 2))))
+                 (= (hash-count degrees) (add1 (length variant-edges))))
+      (error 'model-shake
+             "wire ~a no longer forms one provenance-linked path" id)))
+  (define ids (sort (hash-keys baseline-groups) <))
   (for* ([first-id (in-list ids)]
          [second-id (in-list ids)]
          #:when (< first-id second-id))
-    (define first-base (hash-ref baseline-edges first-id))
-    (define second-base (hash-ref baseline-edges second-id))
+    (define first-base (first (hash-ref baseline-groups first-id)))
+    (define second-base (first (hash-ref baseline-groups second-id)))
     (unless (edges-share-vertex? first-base second-base)
       (define baseline-contact? (edges-contact? first-base second-base))
       (define variant-contact?
-        (edges-contact? (hash-ref variant-edges first-id)
-                        (hash-ref variant-edges second-id)))
+        (for*/or ([first (in-list (hash-ref variant-groups first-id))]
+                  [second (in-list (hash-ref variant-groups second-id))])
+          (edges-contact? first second)))
       (unless (eq? baseline-contact? variant-contact?)
         (raise-arguments-error
          'model-shake
@@ -235,6 +326,68 @@
              "physical perturbation removed an existing conductor contact")
          "first wire" first-id
          "second wire" second-id)))))
+
+(define (zero-point? point)
+  (and (zero? (point3-x point))
+       (zero? (point3-y point))
+       (zero? (point3-z point))))
+
+(define (feed-for-part feed part-index)
+  (cond
+    [(not feed) #f]
+    [(eq? (feed-spec-location feed) 'start)
+     (and (zero? part-index) feed)]
+    [(eq? (feed-spec-location feed) 'end)
+     (and (= part-index 1) feed)]
+    [else
+     (and (zero? part-index)
+          (feed-spec 'end (feed-spec-name feed)
+                     (feed-spec-amplitude feed) (feed-spec-phase feed)))]))
+
+(define (split-bowed-edges model bows)
+  (define bows-by-id
+    (for/hash ([bow (in-list bows)])
+      (values (model-shake-edge-bow-edge-id bow) bow)))
+  (define next-vertex-id
+    (add1 (for/fold ([largest 0]) ([vertex (in-list (antenna-model-vertices model))])
+            (max largest (vertex-id vertex)))))
+  (define next-edge-id
+    (add1 (for/fold ([largest 0]) ([edge (in-list (antenna-model-edges model))])
+            (max largest (wire-edge-id edge)))))
+  (define added-vertices '())
+  (define result-edges '())
+  (for ([edge (in-list (antenna-model-edges model))])
+    (define bow (hash-ref bows-by-id (authored-edge-id edge) #f))
+    (define offset (and bow (model-shake-edge-bow-offset bow)))
+    (cond
+      [(or (not offset) (zero-point? offset))
+       (set! result-edges (append result-edges (list edge)))]
+      [else
+       (define midpoint (point+ (edge-midpoint edge) offset))
+       (define middle (vertex next-vertex-id midpoint))
+       (set! next-vertex-id (add1 next-vertex-id))
+       (set! added-vertices (append added-vertices (list middle)))
+       (define first-edge
+         (wire-edge (wire-edge-id edge) (wire-edge-start edge) middle
+                    (wire-edge-diameter edge)
+                    (feed-for-part (wire-edge-feed-info edge) 0)))
+       (define second-edge
+         (wire-edge next-edge-id middle (wire-edge-end edge)
+                    (wire-edge-diameter edge)
+                    (feed-for-part (wire-edge-feed-info edge) 1)))
+       (set! next-edge-id (add1 next-edge-id))
+       (copy-wire-edge-metadata! edge first-edge)
+       (copy-wire-edge-metadata! edge second-edge)
+       (define authored-id (authored-edge-id edge))
+       (set-wire-edge-provenance!
+        first-edge (wire-edge-provenance authored-id 0 2))
+       (set-wire-edge-provenance!
+        second-edge (wire-edge-provenance authored-id 1 2))
+       (set! result-edges
+             (append result-edges (list first-edge second-edge)))]))
+  (antenna-model
+   (append (antenna-model-vertices model) added-vertices)
+   result-edges))
 
 (define (validate-geometry! baseline model grounded? height)
   (for ([edge (in-list (antenna-model-edges model))])
@@ -255,17 +408,18 @@
         (values (vertex-id vertex) vertex)))
     (for ([vertex (in-list (antenna-model-vertices model))])
       (define effective-z (+ (point3-z (vertex-point vertex)) height))
+      (define baseline-vertex
+        (hash-ref baseline-vertices (vertex-id vertex) #f))
       (define baseline-z
-        (+ (point3-z
-            (vertex-point (hash-ref baseline-vertices (vertex-id vertex))))
-           height))
+        (and baseline-vertex
+             (+ (point3-z (vertex-point baseline-vertex)) height)))
       (when (or (< effective-z 0)
-                (and (> baseline-z 0) (<= effective-z 0)))
+                (and baseline-z (> baseline-z 0) (<= effective-z 0)))
         (raise-arguments-error
          'model-shake
          "physical perturbation reached or crossed the ground plane"
          "vertex" (vertex-id vertex)
-         "baseline Z after model height" baseline-z
+         "baseline Z after model height" (or baseline-z 'inserted-midpoint)
          "variant Z after model height" effective-z)))))
 
 (define (apply-physical-shake-plan wire-snapshot plan
@@ -295,7 +449,12 @@
           (define entry (hash-ref offsets (vertex-id vertex)))
           (point+ (vertex-point vertex)
                   (model-shake-vertex-offset-offset entry)))))
-     (define variant (wire-scene-snapshot->antenna-model transformed))
+     (define variant
+       (split-bowed-edges
+        (wire-scene-snapshot->antenna-model transformed)
+        (model-shake-physical-plan-edge-bows plan)))
      (validate-geometry! baseline variant grounded? height)
      (validate-topology! baseline variant)
-     transformed]))
+     (wire-scene-snapshot
+      (antenna-model-vertices variant)
+      (antenna-model-edges variant))]))

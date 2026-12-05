@@ -93,6 +93,104 @@
 (register-model-reset-hook! clear-wire-network-declarations)
 (register-wire-clear-hook! clear-wire-network-declarations)
 
+(struct wire-network-scene
+  (ports transmission-lines y-networks coaxes)
+  #:transparent)
+
+(define (capture-wire-network-scene)
+  (wire-network-scene
+   (model-wire-ports)
+   (model-wire-transmission-lines)
+   (model-wire-y-networks)
+   (model-wire-coaxes)))
+
+(define (installed-edges-for-authored-id authored-id)
+  (sort
+   (filter
+    (lambda (edge)
+      (= authored-id
+         (wire-edge-provenance-authored-id
+          (wire-edge-provenance-of edge))))
+    (model-edges))
+   < #:key
+   (lambda (edge)
+     (wire-edge-provenance-part-index (wire-edge-provenance-of edge)))))
+
+(define (install-wire-network-scene scene thunk)
+  (define port-map (make-hasheq))
+  (define ports
+    (for/list ([port (in-list (wire-network-scene-ports scene))])
+      (define authored-id (wire-edge-id (wire-port-declaration-edge port)))
+      (define candidates (installed-edges-for-authored-id authored-id))
+      (unless (= (length candidates) 1)
+        (raise-arguments-error
+         'call-with-model-scene-snapshot
+         "wire port no longer resolves to one protected edge"
+         "port" (wire-port-declaration-name port)
+         "authored edge" authored-id
+         "variant parts" (length candidates)))
+      (define installed-edge (first candidates))
+      (define installed
+        (struct-copy wire-port-declaration port
+                     [edge installed-edge]
+                     [gap (edge-length installed-edge)]
+                     [diameter (wire-edge-diameter installed-edge)]))
+      (hash-set! port-map port installed)
+      installed))
+  (define line-map (make-hasheq))
+  (define coax-lengths
+    (for/hash ([coax (in-list (wire-network-scene-coaxes scene))]
+               #:when (pair? (wire-coax-declaration-shield-edges coax)))
+      (values
+       (wire-coax-declaration-line coax)
+       (for*/sum ([edge (in-list (wire-coax-declaration-shield-edges coax))]
+                  [installed
+                   (in-list
+                    (installed-edges-for-authored-id (wire-edge-id edge)))])
+         (edge-length installed)))))
+  (define lines
+    (for/list ([line (in-list (wire-network-scene-transmission-lines scene))])
+      (define installed
+        (struct-copy wire-transmission-line line
+                     [input-port (hash-ref port-map
+                                           (wire-transmission-line-input-port line))]
+                     [output-port (hash-ref port-map
+                                            (wire-transmission-line-output-port line))]
+                     [physical-length
+                      (hash-ref coax-lengths line
+                                (wire-transmission-line-physical-length line))]))
+      (hash-set! line-map line installed)
+      installed))
+  (define networks
+    (for/list ([network (in-list (wire-network-scene-y-networks scene))])
+      (struct-copy wire-y-network network
+                   [input-port (hash-ref port-map
+                                         (wire-y-network-input-port network))]
+                   [output-port (hash-ref port-map
+                                          (wire-y-network-output-port network))])))
+  (define coaxes
+    (for/list ([coax (in-list (wire-network-scene-coaxes scene))])
+      (struct-copy wire-coax-declaration coax
+                   [input-port (hash-ref port-map
+                                         (wire-coax-declaration-input-port coax))]
+                   [output-port (hash-ref port-map
+                                          (wire-coax-declaration-output-port coax))]
+                   [line (hash-ref line-map (wire-coax-declaration-line coax))]
+                   [shield-edges
+                    (append-map
+                     (lambda (edge)
+                       (installed-edges-for-authored-id (wire-edge-id edge)))
+                     (wire-coax-declaration-shield-edges coax))])))
+  (define port-index
+    (for/hash ([port (in-list ports)])
+      (values (wire-port-declaration-name port) port)))
+  (parameterize ([current-wire-ports ports]
+                 [current-wire-port-index port-index]
+                 [current-wire-transmission-lines lines]
+                 [current-wire-y-networks networks]
+                 [current-wire-coaxes coaxes])
+    (thunk)))
+
 (register-model-scene-provider!
  (model-scene-provider
   'wire-networks
@@ -101,13 +199,9 @@
         (pair? (model-wire-transmission-lines))
         (pair? (model-wire-y-networks))
         (pair? (model-wire-coaxes))))
-  (lambda ()
-    (list (model-wire-ports)
-          (model-wire-transmission-lines)
-          (model-wire-y-networks)
-          (model-wire-coaxes)))
-  (lambda (_state thunk) (thunk))
-  #f))
+  capture-wire-network-scene
+  install-wire-network-scene
+  #t))
 
 (define local-directions
   (hash 'forward '(1 0 0) 'forwards '(1 0 0)
@@ -355,6 +449,10 @@
   (define port
     (wire-port-declaration name edge direction-vector effective-gap
                            effective-diameter anchor generated?))
+  ;; A port is a dedicated one-segment fixture referenced by TL/NT cards.
+  ;; Keep the fixture straight and one-to-one while allowing attached
+  ;; conductors to wander away from its endpoints.
+  (set-wire-edge-shake-protected! edge #t)
   (current-wire-ports (append ports (list port)))
   (hash-set! (current-wire-port-index) name port)
   port)

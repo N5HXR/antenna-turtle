@@ -245,7 +245,17 @@
      (lambda ()
        (if (eq? engine 'nec2c)
            (make-nec2c-shake-plan
-            frozen-wires seed index segment-count-range #:baseline? baseline?)
+            frozen-wires seed index segment-count-range
+            #:baseline? baseline?
+            #:minimum-two-segment-edges
+            (for/list ([bow (in-list
+                             (model-shake-physical-plan-edge-bows
+                              (physical-plan index baseline?)))]
+                       #:unless
+                       (and (zero? (point3-x (model-shake-edge-bow-offset bow)))
+                            (zero? (point3-y (model-shake-edge-bow-offset bow)))
+                            (zero? (point3-z (model-shake-edge-bow-offset bow)))))
+              (model-shake-edge-bow-edge-id bow)))
            (if baseline?
                #hasheq((kind . baseline))
                (hasheq 'kind 'prototype-engine-plan

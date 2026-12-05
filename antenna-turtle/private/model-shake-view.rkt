@@ -155,12 +155,19 @@
 
 (define (maximum-realized-excursion variants)
   (define magnitudes
-    (for*/list ([variant (in-list variants)]
-                [entry
-                 (in-list
-                  (model-shake-physical-plan-vertex-offsets
-                   (model-shake-variant-physical-plan variant)))])
-      (offset-magnitude (model-shake-vertex-offset-offset entry))))
+    (append
+     (for*/list ([variant (in-list variants)]
+                 [entry
+                  (in-list
+                   (model-shake-physical-plan-vertex-offsets
+                    (model-shake-variant-physical-plan variant)))])
+       (offset-magnitude (model-shake-vertex-offset-offset entry)))
+     (for*/list ([variant (in-list variants)]
+                 [entry
+                  (in-list
+                   (model-shake-physical-plan-edge-bows
+                    (model-shake-variant-physical-plan variant)))])
+       (offset-magnitude (model-shake-edge-bow-offset entry)))))
   (and (pair? magnitudes) (apply max magnitudes)))
 
 (define (segmentation-factor-range variants)

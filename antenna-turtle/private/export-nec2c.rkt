@@ -291,11 +291,14 @@
                                            (vertex-point vertex))
                            "incident wire direction"))
         (list edge end (point-dot outward direction))))
-    (define negative (filter (lambda (entry) (< (third entry) -0.99999999)) classified))
-    (define positive (filter (lambda (entry) (> (third entry) 0.99999999)) classified))
+    ;; The authored direction identifies the two sides of the component. A
+    ;; shaker variant may make the adjacent wires slightly non-collinear, so
+    ;; do not require the original ideal 180-degree junction here.
+    (define negative (filter (lambda (entry) (< (third entry) -1e-9)) classified))
+    (define positive (filter (lambda (entry) (> (third entry) 1e-9)) classified))
     (unless (and (= (length negative) 1) (= (length positive) 1))
       (raise-arguments-error
-       who "wire lumped element requires collinear wires along its direction"
+       who "wire lumped element requires one incident wire on each side of its direction"
        "element" (wire-lumped-element-name element)
        "direction cosines" (map third classified)))
     (define negative-entry (first negative))
@@ -315,6 +318,20 @@
          "element" (wire-lumped-element-name element)
          "gap (m)" (wire-lumped-element-gap element)
          "wire length (m)" (edge-length edge))))
+    (define negative-direction
+      (point-normalize
+       who
+       (point-subtract
+        (edge-other-point negative-edge (second negative-entry))
+        (vertex-point vertex))
+       "negative incident wire direction"))
+    (define positive-direction
+      (point-normalize
+       who
+       (point-subtract
+        (edge-other-point positive-edge (second positive-entry))
+        (vertex-point vertex))
+       "positive incident wire direction"))
     (define negative-diameter (wire-edge-diameter negative-edge))
     (define positive-diameter (wire-edge-diameter positive-edge))
     (unless (<= (abs (- negative-diameter positive-diameter))
@@ -325,8 +342,8 @@
        "diameters" (list negative-diameter positive-diameter)))
     (resolved-wire-load
      element vertex negative-edge positive-edge
-     (point-add-scaled (vertex-point vertex) direction (- half-gap))
-     (point-add-scaled (vertex-point vertex) direction half-gap)
+     (point-add-scaled (vertex-point vertex) negative-direction half-gap)
+     (point-add-scaled (vertex-point vertex) positive-direction half-gap)
      (+ next-tag offset) negative-diameter)))
 
 (define (wire-load-endpoint-overrides loads)

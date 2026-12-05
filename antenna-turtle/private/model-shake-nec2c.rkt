@@ -73,7 +73,9 @@
          wanted)]))
 
 (define (make-nec2c-shake-plan wires seed index count-range
-                                #:baseline? [baseline? #f])
+                                #:baseline? [baseline? #f]
+                                #:minimum-two-segment-edges
+                                [minimum-two-segment-edges '()])
   (unless (wire-scene-snapshot? wires)
     (raise-argument-error
      'make-nec2c-shake-plan "wire-scene-snapshot?" wires))
@@ -97,12 +99,16 @@
        (nec2c-edge-segment-count
         edge (or (wire-edge-maximum-segment-length edge)
                  (maximum-segment-length))))
+     (define realized
+       (if baseline?
+           baseline-count
+           (legal-refined-count edge baseline-count factor)))
      (model-shake-nec2c-edge-plan
       (wire-edge-id edge)
       baseline-count
-      (if baseline?
-          baseline-count
-          (legal-refined-count edge baseline-count factor))))))
+      (if (member (wire-edge-id edge) minimum-two-segment-edges)
+          (max 2 realized)
+          realized)))))
 
 (define (edge-local-length-for-count edge count)
   ;; Asking for a ratio just below COUNT makes ceiling return COUNT without
@@ -121,27 +127,65 @@
   (define plans-by-id
     (for/hash ([entry (in-list (model-shake-nec2c-plan-edge-plans plan))])
       (values (model-shake-nec2c-edge-plan-edge-id entry) entry)))
-  (for ([edge (in-list (antenna-model-edges model))])
+  (define groups
+    (for/fold ([result (hash)]) ([edge (in-list (antenna-model-edges model))])
+      (define authored-id
+        (wire-edge-provenance-authored-id (wire-edge-provenance-of edge)))
+      (hash-update result authored-id
+                   (lambda (existing) (append existing (list edge))) '())))
+  (define (allocate-counts edges target)
+    (unless (>= target (length edges))
+      (raise-arguments-error
+       'apply-nec2c-shake-plan
+       "planned segment count cannot represent the bowed wire path"
+       "authored edge" (wire-edge-provenance-authored-id
+                         (wire-edge-provenance-of (first edges)))
+       "path parts" (length edges)
+       "planned count" target))
+    (let loop ([counts (make-list (length edges) 1)]
+               [remaining (- target (length edges))])
+      (if (zero? remaining)
+          counts
+          (let* ([scores
+                  (for/list ([edge (in-list edges)] [count (in-list counts)])
+                    (/ (edge-length edge) count))]
+                 [winner
+                  (for/fold ([best 0]) ([score (in-list (rest scores))]
+                                        [index (in-naturals 1)])
+                    (if (> score (list-ref scores best)) index best))])
+            (loop
+             (for/list ([count (in-list counts)] [index (in-naturals)])
+               (if (= index winner) (add1 count) count))
+             (sub1 remaining))))))
+  (for ([(authored-id edges) (in-hash groups)])
     (define entry
       (hash-ref
-       plans-by-id (wire-edge-id edge)
+       plans-by-id authored-id
        (lambda ()
          (raise-arguments-error
-          'apply-nec2c-shake-plan "plan does not describe an installed edge"
-          "edge id" (wire-edge-id edge)))))
+          'apply-nec2c-shake-plan
+          "plan does not describe an installed authored edge"
+          "authored edge id" authored-id))))
     (define target (model-shake-nec2c-edge-plan-realized-count entry))
-    (unless (= target (model-shake-nec2c-edge-plan-baseline-count entry))
+    (define ordered
+      (sort edges < #:key
+            (lambda (edge)
+              (wire-edge-provenance-part-index
+               (wire-edge-provenance-of edge)))))
+    (define counts (allocate-counts ordered target))
+    (for ([edge (in-list ordered)] [count (in-list counts)])
       (set-wire-edge-maximum-segment-length!
-       edge (edge-local-length-for-count edge target)))
+       edge (edge-local-length-for-count edge count)))
     (define realized
-      (nec2c-edge-segment-count
-       edge (or (wire-edge-maximum-segment-length edge)
-                (maximum-segment-length))))
+      (for/sum ([edge (in-list ordered)])
+        (nec2c-edge-segment-count
+         edge (or (wire-edge-maximum-segment-length edge)
+                  (maximum-segment-length)))))
     (unless (= realized target)
       (raise-arguments-error
        'apply-nec2c-shake-plan
        "could not realize the planned legal NEC2C segment count"
-       "edge id" (wire-edge-id edge)
+       "authored edge id" authored-id
        "planned count" target
        "realized count" realized)))
   (wire-scene-snapshot

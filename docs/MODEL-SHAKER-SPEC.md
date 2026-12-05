@@ -616,6 +616,16 @@ User exercise: audit one bent-wire model and one model with an auxiliary
 attachment, verify both remain electrically connected, and inspect the
 generated NEC artifacts.
 
+Implementation note: a bowed authored edge becomes a two-edge path with one
+inserted degree-two vertex. Both children retain the authored edge ID as
+explicit provenance while receiving distinct installed edge IDs and ordered
+part indices. Engine segmentation targets continue to apply to the complete
+authored path. Center feeds move to the shared midpoint as an endpoint feed;
+differential port fixtures remain straight and single-segment. Auxiliary scene
+providers rebuild lumped elements, ports, TL/NT networks, and coax declarations
+against the installed graph rather than retaining references into the authored
+graph.
+
 ## 8. Non-goals for the Revision 2 build
 
 - automatic geometry repair;

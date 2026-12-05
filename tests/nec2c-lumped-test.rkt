@@ -68,7 +68,7 @@
   (lumped-element forward resistance 50 gap 0.02)
   (check-equal? (length (deck-lines "LD " (deck-text))) 1))
 
-(test-case "a wire lumped element requires a straight degree-two vertex"
+(test-case "a wire lumped element requires incident wires on opposite sides"
   (reset-model!)
   (model frequency 30 max-length 0.05 wire-diameter 0.002)
   (with-wire
@@ -76,7 +76,7 @@
     (lumped-element forward resistance 50 gap 0.02)
     (turn left 90)
     (move forward 1))
-  (check-exn #rx"requires collinear wires"
+  (check-exn #rx"requires one incident wire on each side"
              (lambda () (deck-text))))
 
 (test-case "reflect duplicates wire loads and show-model renders their markers"

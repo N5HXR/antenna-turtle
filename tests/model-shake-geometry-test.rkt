@@ -64,6 +64,38 @@
    (positive? (point-magnitude
                (model-shake-vertex-offset-offset (third entries))))))
 
+(test-case "edge bow inserts one provenance-linked degree-two midpoint"
+  (reset-model!)
+  (call-with-wire
+   (lambda ()
+     (mark-feed (make-feed-spec 'center "driven"))
+     (forward 1)))
+  (define snapshot (current-wire-snapshot))
+  (define plan (make-physical-shake-plan snapshot 1729 1 0.05 #f))
+  (define installed (apply-physical-shake-plan snapshot plan))
+  (define model (wire-scene-snapshot->antenna-model installed))
+  (define edges (antenna-model-edges model))
+  (check-equal? (length edges) 2)
+  (check-eq? (wire-edge-end (first edges)) (wire-edge-start (second edges)))
+  (check-equal?
+   (map (lambda (edge)
+          (wire-edge-provenance-authored-id
+           (wire-edge-provenance-of edge)))
+        edges)
+   '(1 1))
+  (check-equal?
+   (map (lambda (edge)
+          (wire-edge-provenance-part-index
+           (wire-edge-provenance-of edge)))
+        edges)
+   '(0 1))
+  (check-equal? (count wire-edge-feed? edges) 1)
+  (check-equal? (wire-edge-feed-location (first edges)) 'end)
+  (define middle (vertex-point (wire-edge-end (first edges))))
+  (check-true
+   (or (not (zero? (point3-y middle)))
+       (not (zero? (point3-z middle))))))
+
 (test-case "ground contacts stay fixed and crossings are rejected"
   (reset-model!)
   (model-ground 'perfect)
@@ -82,10 +114,11 @@
     (model-shake-physical-plan
      'vertex-displacement 11 99 1 #f
      (list
-      (model-shake-vertex-offset 1 (point3 0 0 0) (point3 0 0 0)
+     (model-shake-vertex-offset 1 (point3 0 0 0) (point3 0 0 0)
                                  0 'ground-contact)
       (model-shake-vertex-offset 2 (point3 0 0 1) (point3 0 0 -2)
-                                 2 #f))))
+                                 2 #f))
+     '()))
   (check-exn
    #rx"reached or crossed the ground plane"
    (lambda ()
@@ -107,7 +140,8 @@
       (model-shake-vertex-offset 1 (point3 0 0 0) (point3 0 0 0) 0 #f)
       (model-shake-vertex-offset 2 (point3 1 0 0) (point3 0 0 0) 0 #f)
       (model-shake-vertex-offset 3 (point3 0 1 0) (point3 0 -1 0) 1 #f)
-      (model-shake-vertex-offset 4 (point3 1 1 0) (point3 0 -1 0) 1 #f))))
+      (model-shake-vertex-offset 4 (point3 1 1 0) (point3 0 -1 0) 1 #f))
+     '()))
   (check-exn
    #rx"introduced a new conductor contact"
    (lambda () (apply-physical-shake-plan snapshot plan))))

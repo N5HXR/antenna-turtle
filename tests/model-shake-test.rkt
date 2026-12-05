@@ -11,7 +11,9 @@
          "../antenna-turtle/private/model-shake-view.rkt"
          "../antenna-turtle/private/model-scene-snapshot.rkt"
          "../antenna-turtle/private/optimization-experiment.rkt"
-         "../antenna-turtle/private/export-nec2c.rkt")
+         "../antenna-turtle/private/export-nec2c.rkt"
+         "../antenna-turtle/private/wire-lumped.rkt"
+         "../antenna-turtle/private/wire-network.rkt")
 
 (define test-insulation
   (make-dielectric #:name 'test-insulation #:relative-permittivity 2.1))
@@ -233,6 +235,7 @@
   (run-model-shake
    'synthetic
    #:variants 2
+   #:degree 0
    #:silent? #t
    #:measure
    (lambda (variant)
@@ -372,3 +375,67 @@
                   (first (model-shake-audit-variant-trials audit)))
                  'segments)
    9))
+
+(test-case "bowed lumped-element variants retain their attachment and export"
+  (reset-model!)
+  (maximum-segment-length 0.1)
+  (call-with-wire
+   (lambda ()
+     (mark-feed (make-feed-spec 'center "driven"))
+     (forward 0.5)
+     (add-lumped-element-declaration
+      'forward #:name 'load #:resistance 50 #:gap 0.01)
+     (forward 0.5)))
+  (define saw-bowed-variant? #f)
+  (run-model-shake
+   'nec2c #:variants 1 #:degree 0.01 #:seed 1729 #:silent? #t
+   #:measure
+   (lambda (variant)
+     (define deck
+       (with-output-to-string
+         (lambda () (write-nec2c-deck (current-output-port)))))
+     (check-regexp-match #rx"(?m:^LD )" deck)
+     (check-equal? (length (model-wire-lumped-elements)) 1)
+     (unless (model-shake-variant-baseline? variant)
+       (set! saw-bowed-variant? (> (length (model-edges)) 2)))
+     (measurements (metric 'quality 1))))
+  (check-true saw-bowed-variant?))
+
+(test-case "network snapshots rebind ports and TL/NT declarations"
+  (reset-model!)
+  (maximum-segment-length 0.05)
+  (define input
+    (add-wire-port-declaration
+     'forward #:name 'input #:gap 0.02 #:feed-name "driven"))
+  (forward 0.5)
+  (define output
+    (add-wire-port-declaration 'forward #:name 'output #:gap 0.02))
+  (add-transmission-line-declaration
+   #:name 'line #:input input #:output output
+   #:impedance 50 #:physical-length 0.5 #:velocity-factor 0.66)
+  (add-y-network-declaration
+   #:name 'network #:input input #:output output
+   #:y11 0.02 #:y12 -0.01 #:y22 0.02)
+  (define saw-variant? #f)
+  (run-model-shake
+   'nec2c #:variants 1 #:degree 0.01 #:seed 99 #:silent? #t
+   #:measure
+   (lambda (variant)
+     (define ports (model-wire-ports))
+     (define line (first (model-wire-transmission-lines)))
+     (define network (first (model-wire-y-networks)))
+     (check-not-false (memq (wire-transmission-line-input-port line) ports))
+     (check-not-false (memq (wire-transmission-line-output-port line) ports))
+     (check-not-false (memq (wire-y-network-input-port network) ports))
+     (check-not-false (memq (wire-y-network-output-port network) ports))
+     (for ([port (in-list ports)])
+       (check-not-false
+        (memq (wire-port-declaration-edge port) (model-edges))))
+     (define deck
+       (with-output-to-string
+         (lambda () (write-nec2c-deck (current-output-port)))))
+     (check-regexp-match #rx"(?m:^TL )" deck)
+     (check-regexp-match #rx"(?m:^NT )" deck)
+     (unless (model-shake-variant-baseline? variant) (set! saw-variant? #t))
+     (measurements (metric 'quality 1))))
+  (check-true saw-variant?))

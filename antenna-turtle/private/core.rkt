@@ -20,11 +20,13 @@
  (struct-out feed-spec)
  (struct-out ground-spec)
  (struct-out wire-edge)
+ (struct-out wire-edge-provenance)
  (struct-out wire-coating-spec)
  wire-edge-coating
  wire-edge-material wire-edge-conductivity
  wire-edge-maximum-segment-length
  wire-edge-path-marks call-with-wire-path-mark
+ wire-edge-provenance-of
  wire-edge-shake-protected?
  wire-edge-feed? wire-edge-feed-location wire-edge-feed-name
  wire-edge-feed-amplitude wire-edge-feed-phase
@@ -39,6 +41,9 @@
  register-model-reset-hook!
  register-wire-clear-hook!
  clone-antenna-model
+ copy-wire-edge-metadata!
+ set-wire-edge-provenance!
+ set-wire-edge-shake-protected!
  set-wire-edge-maximum-segment-length!
  (struct-out reflection-context)
  current-reflection-context
@@ -119,6 +124,7 @@
 (struct ground-spec (kind relative-permittivity conductivity) #:transparent)
 (struct wire-coating-spec (material outside-diameter) #:transparent)
 (struct wire-edge (id start end diameter feed-info) #:transparent)
+(struct wire-edge-provenance (authored-id part-index part-count) #:transparent)
 (struct antenna-model (vertices edges) #:mutable #:transparent)
 
 ;; Preserve wire-edge's historical five-field transparent representation.
@@ -147,6 +153,27 @@
 ;; physical-perturbation milestone; the snapshot layer needs the storage now
 ;; so cloned scenes cannot accidentally discard an existing annotation.
 (define edge-shake-protections (make-weak-hasheq))
+
+;; Physical shaker variants may replace one authored straight edge with a
+;; short path.  Provenance keeps every child tied to the stable authored edge
+;; identity used by ports, network declarations, and numerical plans.
+(define edge-provenances (make-weak-hasheq))
+
+(define (wire-edge-provenance-of edge)
+  (unless (wire-edge? edge)
+    (raise-argument-error 'wire-edge-provenance-of "wire-edge?" edge))
+  (hash-ref edge-provenances edge
+            (lambda ()
+              (wire-edge-provenance (wire-edge-id edge) 0 1))))
+
+(define (set-wire-edge-provenance! edge provenance)
+  (unless (wire-edge? edge)
+    (raise-argument-error 'set-wire-edge-provenance! "wire-edge?" edge))
+  (unless (wire-edge-provenance? provenance)
+    (raise-argument-error
+     'set-wire-edge-provenance! "wire-edge-provenance?" provenance))
+  (hash-set! edge-provenances edge provenance)
+  (void))
 
 (define (wire-edge-path-marks edge)
   (unless (wire-edge? edge)
@@ -203,6 +230,21 @@
       (hash-set! edge-maximum-segment-lengths edge length)
       (hash-remove! edge-maximum-segment-lengths edge)))
 
+(define (copy-wire-edge-metadata! source target)
+  (unless (wire-edge? source)
+    (raise-argument-error 'copy-wire-edge-metadata! "wire-edge?" source))
+  (unless (wire-edge? target)
+    (raise-argument-error 'copy-wire-edge-metadata! "wire-edge?" target))
+  (set-wire-edge-material! target (wire-edge-material source))
+  (set-wire-edge-coating! target (wire-edge-coating source))
+  (set-wire-edge-maximum-segment-length!
+   target (wire-edge-maximum-segment-length source))
+  (set-wire-edge-path-marks! target (wire-edge-path-marks source))
+  (set-wire-edge-shake-protected!
+   target (wire-edge-shake-protected? source))
+  (set-wire-edge-provenance! target (wire-edge-provenance-of source))
+  target)
+
 (define (clone-antenna-model [model (current-antenna-model)]
                              #:point-transform [transform values]
                              #:vertex-transform [vertex-transform #f])
@@ -233,8 +275,19 @@
           'clone-antenna-model "point transform did not return a point3"
           "vertex" original "result" transformed))
        (vertex (vertex-id original) transformed))))
+  ;; Extension geometry may retain an endpoint that is not present in the
+  ;; model's convenience vertex list. Edges are authoritative for graph
+  ;; topology, so include every referenced endpoint in the frozen clone.
+  (define source-vertices
+    (remove-duplicates
+     (append
+      (antenna-model-vertices model)
+      (append-map
+       (lambda (edge) (list (wire-edge-start edge) (wire-edge-end edge)))
+       (antenna-model-edges model)))
+     eq?))
   (define vertices
-    (for/list ([original (in-list (antenna-model-vertices model))])
+    (for/list ([original (in-list source-vertices)])
       (clone-vertex original)))
   (define edges
     (for/list ([original (in-list (antenna-model-edges model))])
@@ -251,6 +304,7 @@
       (set-wire-edge-path-marks! copy (wire-edge-path-marks original))
       (set-wire-edge-shake-protected!
        copy (wire-edge-shake-protected? original))
+      (set-wire-edge-provenance! copy (wire-edge-provenance-of original))
       copy))
   (antenna-model vertices edges))
 

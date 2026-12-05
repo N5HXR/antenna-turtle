@@ -4570,7 +4570,78 @@ comparison viewer. A `visualization-handle` is intentionally opaque; use
 `visualization-handle?`, `visualization-update!`, `visualization-show!`,
 `visualization-close!`, and `visualization-open?` rather than inspecting it.
 
-## 17. Command-Line and Build API
+## 17. Model Shaker Robustness Audits
+
+Model Shaker repeatedly perturbs the current completed model to reveal
+sensitivity to plausible construction error and NEC2C segmentation. It does
+not optimize, rank, or repair the design.
+
+```racket
+(define audit
+  (run-model-shake
+   'nec2c
+   #:frequency 915
+   #:degree 0.01
+   #:segment-count-range '(1.0 2.0)
+   #:variants 24
+   #:seed 1729))
+
+(model-shake-report audit)
+(show-model-shake audit #:metric 'realized-gain)
+```
+
+The authored scene is captured once and restored exactly after every attempt.
+Each eligible straight wire receives independent endpoint displacement and a
+provenance-linked displaced midpoint. `without-shaking` protects a rigid wire
+fixture. Ground contacts, differential port edges, feed identity, inline
+lumped elements, transmission lines, two-port networks, and coax declarations
+remain attached to the corresponding variant geometry.
+
+`#:variants` counts successful shaken results; the unshaken baseline is an
+additional trial. `#:attempt-limit` bounds retries after invalid geometry,
+export failure, or solver failure. `#:silent? #t` suppresses progress and
+`#:color?` accepts `#t`, `#f`, or `'auto`.
+
+### Custom measurements
+
+Supply a one-argument procedure with `#:measure` when the standard scalar
+NEC2C audit is not the desired experiment. The argument is the installed
+`model-shake-variant`; ordinary model and simulator functions see that exact
+variant. Return the same open-ended `measurements` value used by the optimizer:
+
+```racket
+(define audit
+  (run-model-shake
+   'nec2c
+   #:variants 12
+   #:measure
+   (lambda (variant)
+     (define sweep (nec2c-vswr-sweep 800 1000))
+     (measurements
+      (metric 'installed-wire-parts (length (model-edges)))
+      (attachment 'sweep sweep)
+      (attachment 'variant variant)))))
+```
+
+Metric names are unrestricted. Attach full solver results, sweeps, artifacts,
+or investigation-specific values instead of squeezing them into scalar
+metrics. The report summarizes all available numeric metrics without a shaker
+catalog.
+
+There is deliberately no `#:frequencies` shortcut yet. A multifrequency or
+band robustness experiment should use one custom callback and retain its
+sweep as an attachment. This keeps the frequency aggregation rule explicit
+until a generally useful band-result convention emerges.
+
+Plot ranges for standard metrics are stable and expand when necessary.
+`#:y-range 'tight` restores data-fitted bounds, while a two-number list sets an
+explicit range:
+
+```racket
+(show-model-shake audit #:metric 'return-loss #:y-range '(0 20))
+```
+
+## 18. Command-Line and Build API
 
 ### Command line
 
@@ -4627,7 +4698,7 @@ supported-build-formats
 When both MATLAB formats are requested, loft receives `<stem>.m` and ribbon
 receives `<stem>-ribbon.m`.
 
-## 18. Common Lisp LOOP
+## 19. Common Lisp LOOP
 
 The imported package supports clauses such as `repeat`, `for`, `in`, `from`,
 `while`, `until`, `collect`, `sum`, `initially`, and `finally`. Examples:
@@ -4644,7 +4715,7 @@ The imported package supports clauses such as `repeat`, `for`, `in`, `from`,
 Racket's native iteration forms remain available and are preferable when their
 semantics are clearer for a particular model.
 
-## 19. Geometry Semantics
+## 20. Geometry Semantics
 
 - Every wire-on nonzero movement creates one DSL edge.
 - Geometry survives `pop` and `from-here`.
