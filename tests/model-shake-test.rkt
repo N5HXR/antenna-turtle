@@ -6,8 +6,10 @@
          "../antenna-turtle/private/core.rkt"
          "../antenna-turtle/private/material.rkt"
          "../antenna-turtle/private/model-shake.rkt"
+         "../antenna-turtle/private/model-shake-nec2c.rkt"
          "../antenna-turtle/private/model-scene-snapshot.rkt"
-         "../antenna-turtle/private/optimization-experiment.rkt")
+         "../antenna-turtle/private/optimization-experiment.rkt"
+         "../antenna-turtle/private/export-nec2c.rkt")
 
 (define test-insulation
   (make-dielectric #:name 'test-insulation #:relative-permittivity 2.1))
@@ -247,3 +249,78 @@
      (measurements (metric 'quality 1))))
   (check-true checked-variant?)
   (check-eq? (current-antenna-model) authored))
+
+(test-case "NEC2C plans refine globally while retaining legal feed parity"
+  (reset-model!)
+  (maximum-segment-length 0.2)
+  (call-with-wire
+   (lambda ()
+     (mark-feed (make-feed-spec 'center "driven" 1.0 0.0))
+     (forward 1)))
+  (call-with-wire (lambda () (turn-z 90) (forward 1)))
+  (define wires (model-scene-snapshot-ref (capture-model-scene) 'wires))
+  (define plan
+    (make-nec2c-shake-plan wires 99 1 '(2.0 2.0)))
+  (define entries (model-shake-nec2c-plan-edge-plans plan))
+  (check-equal? (model-shake-nec2c-plan-factor plan) 2.0)
+  (check-equal?
+   (map model-shake-nec2c-edge-plan-baseline-count entries) '(5 5))
+  ;; The centered feed must remain on the middle segment, so the even 10
+  ;; segment upper bound is adjusted down to the nearest legal odd count.
+  (check-equal?
+   (map model-shake-nec2c-edge-plan-realized-count entries) '(9 10))
+  (define installed (apply-nec2c-shake-plan wires plan))
+  (check-equal?
+   (for/list ([edge (in-list
+                     (antenna-model-edges
+                      (wire-scene-snapshot->antenna-model installed)))])
+     (nec2c-edge-segment-count
+      edge (or (wire-edge-maximum-segment-length edge)
+               (maximum-segment-length))))
+   '(9 10)))
+
+(test-case "NEC2C segmentation plans are seed reproducible and index distinct"
+  (reset-model!)
+  (maximum-segment-length 0.1)
+  (call-with-wire (lambda () (forward 1)))
+  (define wires (model-scene-snapshot-ref (capture-model-scene) 'wires))
+  (define plan-1a (make-nec2c-shake-plan wires 1729 1 '(1.0 2.0)))
+  (define plan-1b (make-nec2c-shake-plan wires 1729 1 '(1.0 2.0)))
+  (define plan-2 (make-nec2c-shake-plan wires 1729 2 '(1.0 2.0)))
+  (check-equal? plan-1a plan-1b)
+  (check-not-equal? (model-shake-nec2c-plan-factor plan-1a)
+                    (model-shake-nec2c-plan-factor plan-2)))
+
+(test-case "NEC2C custom callbacks see their exact installed segment plan"
+  (reset-model!)
+  (maximum-segment-length 0.2)
+  (call-with-wire
+   (lambda ()
+     (mark-feed (make-feed-spec 'center "driven" 1.0 0.0))
+     (forward 1)))
+  (define observed '())
+  (define audit
+    (run-model-shake
+     'nec2c
+     #:measure
+     (lambda (variant)
+       (define edge (first (model-edges)))
+       (define count
+         (nec2c-edge-segment-count
+          edge (or (wire-edge-maximum-segment-length edge)
+                   (maximum-segment-length))))
+       (set! observed (append observed (list count)))
+       (measurements (metric 'segments count)))
+     #:degree 0
+     #:segment-count-range '(2.0 2.0)
+     #:variants 1
+     #:silent? #t))
+  (check-equal? observed '(5 9))
+  (define variant (first (model-shake-audit-successful-variants audit)))
+  (check-true (model-shake-nec2c-plan?
+               (model-shake-variant-engine-plan variant)))
+  (check-equal?
+   (metric-value (trial-measurements
+                  (first (model-shake-audit-variant-trials audit)))
+                 'segments)
+   9))

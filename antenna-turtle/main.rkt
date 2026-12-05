@@ -147,6 +147,7 @@
              set-wire-diameter-for-geometry!
              current-turtle-event-handler current-wire-active?
              clone-antenna-model
+             set-wire-edge-maximum-segment-length!
              call-with-pen call-with-push)
  model
  turn

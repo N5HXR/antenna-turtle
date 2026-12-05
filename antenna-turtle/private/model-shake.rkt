@@ -6,6 +6,7 @@
          racket/string
          "core.rkt"
          "model-shake-geometry.rkt"
+         "model-shake-nec2c.rkt"
          "model-scene-snapshot.rkt"
          "optimization-experiment.rkt"
          "optimization-stage.rkt")
@@ -19,11 +20,11 @@
  model-shake-audit-variant-trials
  model-shake-audit-successful-variants
  model-shake-audit-failed-attempts
- (all-from-out "model-shake-geometry.rkt"))
+ (all-from-out "model-shake-geometry.rkt")
+ (all-from-out "model-shake-nec2c.rkt"))
 
-;; Milestone 1 deliberately contains no model capture or geometry mutation.
-;; These records and the runner establish the experiment lifecycle that later
-;; milestones will feed with real physical and engine-specific plans.
+;; Public shaker vocabulary wraps the optimizer experiment substrate without
+;; exposing ranking, incumbent, or fitness concepts to robustness audits.
 (struct model-shake-variant
   (trial-id index baseline? physical-plan engine-plan)
   #:transparent)
@@ -46,26 +47,29 @@
   (deterministic-string-hash
    (format "model-shake-v1|~a|~a|~a" seed index domain)))
 
-(define (variant-plans seed index baseline? [physical-plan #f])
+(define (variant-plans seed index baseline?
+                       [physical-plan #f] [engine-plan #f])
   (if baseline?
       (values (or physical-plan (make-baseline-physical-plan seed))
-              #hasheq((kind . baseline)))
+              (or engine-plan #hasheq((kind . baseline))))
       (values
        (or physical-plan
            (hasheq 'kind 'prototype-physical-plan
                    'token (plan-token seed index 'physical)))
-       (hasheq 'kind 'prototype-engine-plan
-               'token (plan-token seed index 'engine)))))
+       (or engine-plan
+           (hasheq 'kind 'prototype-engine-plan
+                   'token (plan-token seed index 'engine))))))
 
-(define (make-variant seed index baseline? [trial-id #f] [planned-physical #f])
+(define (make-variant seed index baseline? [trial-id #f]
+                      [planned-physical #f] [planned-engine #f])
   (define-values (physical-plan engine-plan)
-    (variant-plans seed index baseline? planned-physical))
+    (variant-plans seed index baseline? planned-physical planned-engine))
   (model-shake-variant
    trial-id index baseline? physical-plan engine-plan))
 
 (struct shaker-state (next-index succeeded) #:transparent)
 
-(struct shaker-strategy (seed requested-successes plan-maker)
+(struct shaker-strategy (seed requested-successes plan-maker engine-plan-maker)
   #:transparent
   #:methods gen:adaptive-optimization-strategy
   [(define (adaptive-strategy-kind _strategy) 'model-shaker)
@@ -81,7 +85,8 @@
      (define planned-variant
        (make-variant
         (shaker-strategy-seed strategy) index #f #f
-        ((shaker-strategy-plan-maker strategy) index #f)))
+        ((shaker-strategy-plan-maker strategy) index #f)
+        ((shaker-strategy-engine-plan-maker strategy) index #f)))
      (strategy-step-proposals
       (list
        (make-proposal
@@ -124,11 +129,13 @@
                              (candidate-id candidate)))
     trial))
 
-(define (variant-for-candidate experiment seed candidate plan-maker)
+(define (variant-for-candidate experiment seed candidate plan-maker
+                               engine-plan-maker)
   (define index (candidate-ref candidate 'variant-index))
   (define trial (trial-for-candidate experiment candidate))
   (make-variant seed index (zero? index) (and trial (trial-id trial))
-                (plan-maker index (zero? index))))
+                (plan-maker index (zero? index))
+                (engine-plan-maker index (zero? index))))
 
 (define (format-measurements result)
   (string-join
@@ -137,7 +144,9 @@
    " "))
 
 (define (run-model-shake engine
-                         #:measure measure
+                         #:measure [measure #f]
+                         #:frequency [frequency #f]
+                         #:segment-count-range [segment-count-range '(1.0 2.0)]
                          #:variants [requested-successes 24]
                          #:attempt-limit
                          [attempt-limit (* 10 requested-successes)]
@@ -148,9 +157,33 @@
                          #:store [store (make-memory-experiment-store)])
   (unless (symbol? engine)
     (raise-argument-error 'run-model-shake "symbol?" engine))
-  (unless (and (procedure? measure) (procedure-arity-includes? measure 1))
+  (when (and measure frequency)
+    (raise-arguments-error
+     'run-model-shake
+     "#:measure and #:frequency are mutually exclusive"
+     "measure" measure "frequency" frequency))
+  (unless (or (not measure)
+              (and (procedure? measure) (procedure-arity-includes? measure 1)))
     (raise-argument-error
-     'run-model-shake "one-argument measurement procedure" measure))
+     'run-model-shake "one-argument measurement procedure or #f" measure))
+  (unless (or frequency
+              measure
+              (eq? engine 'nec2c))
+    (raise-arguments-error
+     'run-model-shake
+     "this engine has no standard audit measurement; supply #:measure"
+     "engine" engine))
+  (when frequency
+    (unless (and (real? frequency) (rational? frequency) (positive? frequency))
+      (raise-argument-error
+       'run-model-shake "positive finite real frequency" frequency)))
+  (when (and (not (eq? engine 'nec2c))
+             (not (equal? segment-count-range '(1.0 2.0))))
+    (raise-arguments-error
+     'run-model-shake
+     "#:segment-count-range is supported only by the NEC2C backend"
+     "engine" engine
+     "segment-count-range" segment-count-range))
   (unless (exact-positive-integer? requested-successes)
     (raise-argument-error
      'run-model-shake "exact-positive-integer?" requested-successes))
@@ -188,6 +221,7 @@
   (define baseline-height (model-height))
   (define baseline-ground-tolerance (snap-length))
   (define plan-cache (make-hash))
+  (define engine-plan-cache (make-hash))
   (define (physical-plan index baseline?)
     (hash-ref!
      plan-cache index
@@ -199,6 +233,27 @@
             #:grounded? baseline-grounded?
             #:height baseline-height
             #:ground-tolerance baseline-ground-tolerance)))))
+  (define (engine-plan index baseline?)
+    (hash-ref!
+     engine-plan-cache index
+     (lambda ()
+       (if (eq? engine 'nec2c)
+           (make-nec2c-shake-plan
+            frozen-wires seed index segment-count-range #:baseline? baseline?)
+           (if baseline?
+               #hasheq((kind . baseline))
+               (hasheq 'kind 'prototype-engine-plan
+                       'token (plan-token seed index 'engine)))))))
+  ;; Constructing the baseline plan here performs backend option validation
+  ;; before the first expensive solver call.
+  (engine-plan 0 #t)
+  (define selected-frequency (or frequency (and (eq? engine 'nec2c)
+                                                 (model-frequency))))
+  (define selected-measure
+    (or measure
+        (and (eq? engine 'nec2c)
+             (lambda (_variant)
+               (nec2c-shake-measurement selected-frequency)))))
 
   (define space
     (make-parameter-space
@@ -213,11 +268,14 @@
              'requested-successes requested-successes
              'attempt-limit attempt-limit
              'degree degree
-             'maximum-excursion maximum-excursion)))
+             'maximum-excursion maximum-excursion
+             'frequency selected-frequency
+             'segment-count-range segment-count-range)))
 
   (define (measure-candidate candidate)
     (define variant
-      (variant-for-candidate experiment seed candidate physical-plan))
+      (variant-for-candidate
+       experiment seed candidate physical-plan engine-plan))
     (with-handlers
         ([exn:fail?
           (lambda (error)
@@ -228,7 +286,7 @@
                           (format "variant ~a" (model-shake-variant-index variant)))
                       (exn-message error)))
             (raise error))])
-      (define variant-scene
+      (define physical-scene
         (model-scene-snapshot-update
          frozen-scene 'wires
          (lambda (_wires)
@@ -237,10 +295,18 @@
               (model-shake-variant-physical-plan variant)
               #:grounded? baseline-grounded?
               #:height baseline-height))))
+      (define variant-scene
+        (if (eq? engine 'nec2c)
+            (model-scene-snapshot-update
+             physical-scene 'wires
+             (lambda (wires)
+               (apply-nec2c-shake-plan
+                wires (model-shake-variant-engine-plan variant))))
+            physical-scene))
       (define result
         (call-with-model-scene-snapshot
          variant-scene
-         (lambda () (measure variant))))
+         (lambda () (selected-measure variant))))
       (unless silent?
         (printf "[shake ~a] ~a\n"
                 (if (model-shake-variant-baseline? variant)
@@ -268,7 +334,8 @@
     (run-adaptive-stage!
      experiment
      #:name 'model-shake-variants
-     #:strategy (shaker-strategy seed requested-successes physical-plan)
+     #:strategy (shaker-strategy
+                 seed requested-successes physical-plan engine-plan)
      #:from (stage-output-cohort experiment baseline-stage)
      #:apply void
      #:measure measure-candidate
@@ -291,13 +358,18 @@
        (trial-id trial)
        (physical-plan
         (candidate-ref (trial-candidate trial) 'variant-index)
+        (zero? (candidate-ref (trial-candidate trial) 'variant-index)))
+       (engine-plan
+        (candidate-ref (trial-candidate trial) 'variant-index)
         (zero? (candidate-ref (trial-candidate trial) 'variant-index))))))
   (model-shake-audit
    engine seed requested-successes attempt-limit
    (trial-id baseline-trial) (map trial-id variant-trials)
    (hasheq 'silent? silent?
            'degree degree
-           'maximum-excursion maximum-excursion)
+           'maximum-excursion maximum-excursion
+           'frequency selected-frequency
+           'segment-count-range segment-count-range)
    experiment variants))
 
 (define (trial-by-id audit id)

@@ -39,6 +39,7 @@
  register-model-reset-hook!
  register-wire-clear-hook!
  clone-antenna-model
+ set-wire-edge-maximum-segment-length!
  (struct-out reflection-context)
  current-reflection-context
  current-turtle-affine-transform current-geometry-scale
