@@ -644,6 +644,22 @@ User exercise: run `examples/model-shake-nec2c.rkt` unchanged, inspect its live
 trial output and three standard plots, rerun with the recorded seed, and
 confirm that the concise form leaves the authored three-element Yagi in place.
 
+### Milestone 8 — Reproducibility and sensitivity acceptance
+
+- Generate a fresh seed when `#:seed` is omitted and print the complete replay
+  instruction before the first expensive simulation.
+- Retain the effective seed in the audit and experiment metadata, while
+  preserving exact deterministic behavior for explicit seeds.
+- Add a solver-backed comparison exercise that applies the same perturbation
+  sequence to a well-segmented reference and a deliberately coarse model.
+- Use ordinary reports and open metrics—including separate conductance and
+  susceptance—to expose numerical sensitivity without inventing a robustness
+  score or qualitative verdict.
+
+User exercise: run `examples/model-shake-segmentation-sensitivity.rkt`, compare
+the two report spreads, and rerun either audit with its printed seed to verify
+that the same physical and segmentation plans are recovered.
+
 ## 8. Non-goals for the Revision 2 build
 
 - automatic geometry repair;

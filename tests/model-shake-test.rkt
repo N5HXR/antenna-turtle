@@ -125,6 +125,35 @@
   (check-regexp-match #rx"\\[shake baseline\\].*quality=100" output)
   (check-regexp-match #rx"\\[shake variant 1\\].*quality=101" output))
 
+(test-case "omitting a seed generates and prominently records a replay seed"
+  (define audit #f)
+  (define output
+    (with-output-to-string
+      (lambda ()
+        (set! audit
+              (run-model-shake
+               'synthetic #:measure (synthetic-measure) #:variants 1)))))
+  (define seed (model-shake-audit-seed audit))
+  (check-true (exact-positive-integer? seed))
+  (check-regexp-match
+   (regexp (format "Model Shaker seed: ~a .*replay with #:seed ~a" seed seed))
+   output)
+  (check-equal?
+   (hash-ref (optimization-experiment-metadata
+              (model-shake-audit-experiment audit))
+             'seed)
+   seed))
+
+(test-case "an explicit seed remains unchanged and reproducible"
+  (define output
+    (with-output-to-string
+      (lambda ()
+        (run-model-shake
+         'synthetic #:measure (synthetic-measure)
+         #:variants 1 #:seed 271828))))
+  (check-regexp-match #rx"Model Shaker seed: 271828" output)
+  (check-false (regexp-match? #rx"generated" output)))
+
 (test-case "easy model-shake form defers its measurement expression"
   (reset-model!)
   (call-with-wire (lambda () (forward 1)))

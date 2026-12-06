@@ -4623,6 +4623,12 @@ additional trial. `#:attempt-limit` bounds retries after invalid geometry,
 export failure, or solver failure. `#:silent? #t` suppresses progress and
 `#:color?` accepts `#t`, `#f`, or `'auto`.
 
+When `#:seed` is omitted, Model Shaker generates one and prints it before the
+first simulation. The same value is retained in `model-shake-audit-seed` and
+the report header; pass it back as `#:seed` to replay the exact perturbation
+plans. An explicit seed remains the right choice when comparing two models
+under identical randomized conditions.
+
 ### Custom measurements
 
 At the expert layer, supply a one-argument procedure to `run-model-shake` when

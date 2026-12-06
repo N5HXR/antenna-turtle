@@ -194,7 +194,7 @@
                          #:variants [requested-successes 24]
                          #:attempt-limit
                          [attempt-limit (* 10 requested-successes)]
-                         #:seed [seed 1729]
+                         #:seed [requested-seed #f]
                          #:degree [degree 0.01]
                          #:maximum-excursion [maximum-excursion #f]
                          #:silent? [silent? #f]
@@ -239,8 +239,15 @@
      "attempt limit must be an exact positive integer at least as large as variants"
      "variants" requested-successes
      "attempt-limit" attempt-limit))
-  (unless (exact-integer? seed)
-    (raise-argument-error 'run-model-shake "exact-integer?" seed))
+  (unless (or (not requested-seed) (exact-integer? requested-seed))
+    (raise-argument-error
+     'run-model-shake "exact-integer? or #f" requested-seed))
+  ;; An omitted seed should make a fresh audit while still leaving a complete
+  ;; replay key in the returned value and the live transcript.  Keep the
+  ;; generated value in the portable positive fixnum range.
+  (define generated-seed? (not requested-seed))
+  (define seed
+    (or requested-seed (add1 (random 2147483646))))
   (unless (and (real? degree) (rational? degree) (>= degree 0))
     (raise-argument-error
      'run-model-shake "nonnegative finite real degree" degree))
@@ -258,6 +265,15 @@
     (optimization-color-output? color-mode (current-output-port)))
   (unless (experiment-store? store)
     (raise-argument-error 'run-model-shake "experiment-store?" store))
+
+  (unless silent?
+    (define seed-line
+      (if generated-seed?
+          (format "Model Shaker seed: ~a (generated; replay with #:seed ~a)"
+                  seed seed)
+          (format "Model Shaker seed: ~a" seed)))
+    (displayln
+     (if use-color? (colorize-optimization-output seed-line) seed-line)))
 
   ;; Capture once, before any baseline or variant work. Every measurement sees
   ;; an isolated clone and dynamic installation restores the exact authored
