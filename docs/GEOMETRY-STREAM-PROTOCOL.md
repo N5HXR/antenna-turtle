@@ -234,6 +234,10 @@ For the development acceptance exercise, run
 
 Acceptance: model construction is unchanged with no receiver, and restarting
 the trace receiver reconstructs the current wire model without rerunning it.
+For the hands-on exercise, start `racket tools/geometry-stream-trace.rkt`, then
+run `racket examples/geometry-stream-demo.rkt` in another terminal. While the
+demo waits for Enter, stop and restart the receiver; the same session must
+reconnect with increasing sequence numbers and another complete wire snapshot.
 
 ### M3: live wire construction
 

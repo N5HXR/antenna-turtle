@@ -12,6 +12,9 @@
   (printf "[~a] ~a\n"
           (~a (geometry-stream-message-sequence message) #:min-width 6)
           (geometry-stream-message-type message))
+  (when (eq? (geometry-stream-message-type message) 'hello)
+    (printf "         session ~a\n"
+            (geometry-stream-message-session message)))
   (when (eq? (geometry-stream-message-type message) 'model.context)
     (define context (geometry-stream-message-payload message))
     (printf "         ~a | ~a MHz | wavelength ~a m | Z0 ~a ohms\n"
@@ -20,8 +23,7 @@
             (hash-ref context 'wavelength_m)
             (hash-ref context 'reference_impedance_ohms))))
 
-(define (trace-connection input output)
-  (define sessions (make-hash))
+(define (trace-connection input output sessions)
   (let loop ()
     (define message (read-geometry-stream-message input))
     (cond
@@ -44,6 +46,7 @@
          #:port [port default-geometry-stream-port]
          #:output [output (current-output-port)])
   (define listener (tcp-listen port 4 #t host))
+  (define sessions (make-hash))
   (fprintf output
            "Antenna Turtle geometry trace receiver listening on ~a:~a\n"
            host port)
@@ -59,7 +62,7 @@
             ([exn:fail?
               (lambda (error)
                 (fprintf output "[protocol error] ~a\n" (exn-message error)))])
-          (trace-connection input output))
+          (trace-connection input output sessions))
         (close-input-port input)
         (close-output-port connection-output)
         (fprintf output "[disconnect]\n")

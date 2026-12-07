@@ -15,6 +15,7 @@
  make-geometry-stream-hello
  make-model-context-message
  current-model-context-jsexpr
+ geometry-stream-material->jsexpr
  geometry-stream-message->jsexpr
  jsexpr->geometry-stream-message
  write-geometry-stream-message
@@ -89,7 +90,7 @@
         (material-loss-reference-frequency loss)))
       'null))
 
-(define (material->jsexpr material)
+(define (geometry-stream-material->jsexpr material)
   (hasheq
    'name (json-name (em-material-name material))
    'kind (json-name (em-material-kind material))
@@ -132,7 +133,7 @@
    'wire_defaults
    (hasheq
     'diameter_m (json-number (model-wire-diameter))
-    'material (material->jsexpr (wire-material)))
+    'material (geometry-stream-material->jsexpr (wire-material)))
    'discretization
    (hasheq
     'maximum_segment_length
