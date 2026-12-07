@@ -15,6 +15,10 @@ node_modules/
 /cycloid.html
 /examples/*.html
 /projects/*.html
+/ht-comparison-geometry.json
+/library/chapter-9/choke.html
+/library/chapter-9/nochoke.html
+/library/chapter-9/two-chokes.html
 *~
 \#*\#
 *.backup
