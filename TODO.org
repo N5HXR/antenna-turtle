@@ -211,7 +211,7 @@ Inside a future path context, constrain turtle movement to the local XY plane,
 reject any Z displacement, close the traced outline, and extrude it along
 turtle up. This is intentionally separate from the first solid-primitives API.
 
-* TODO Add the live geometry streaming protocol
+* DONE Add the live geometry streaming protocol
 Build the Antenna Turtle side of a passive, process-separated animated geometry
 viewer on ~feature/geometry-stream-protocol~.  Use a versioned local TCP/NDJSON
 protocol, keep all network work nonblocking and optional, publish complete

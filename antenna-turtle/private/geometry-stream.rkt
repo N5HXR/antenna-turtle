@@ -14,6 +14,7 @@
 
 (provide
  geometry-stream-start!
+ geometry-stream-start-from-environment!
  geometry-stream-stop!
  geometry-stream-enabled?
  geometry-stream-status
@@ -32,6 +33,19 @@
 
 (define runtime-lock (make-semaphore 1))
 (define active-runtime #f)
+
+(define (environment-enabled? value)
+  (and value
+       (not (member (string-downcase value)
+                    '("" "0" "false" "no" "off")))))
+
+(define (environment-port who value)
+  (define parsed (and value (string->number value)))
+  (unless (and (exact-integer? parsed) (<= 1 parsed 65535))
+    (raise-arguments-error
+     who "environment port must be an integer in [1, 65535]"
+     "ANTENNA_TURTLE_GEOMETRY_PORT" value))
+  parsed)
 
 (define (with-runtime-lock thunk)
   (call-with-semaphore runtime-lock thunk))
@@ -940,6 +954,23 @@
     (set-stream-runtime-worker!
      runtime (thread (lambda () (run-worker runtime)))))
   (void))
+
+(define (geometry-stream-start-from-environment!)
+  (define enabled (getenv "ANTENNA_TURTLE_GEOMETRY_STREAM"))
+  (cond
+    [(environment-enabled? enabled)
+     (define host
+       (or (getenv "ANTENNA_TURTLE_GEOMETRY_HOST")
+           default-geometry-stream-host))
+     (define port-value (getenv "ANTENNA_TURTLE_GEOMETRY_PORT"))
+     (define port
+       (if port-value
+           (environment-port 'geometry-stream-start-from-environment!
+                             port-value)
+           default-geometry-stream-port))
+     (geometry-stream-start! host port)
+     #t]
+    [else #f]))
 
 (define (geometry-stream-stop!)
   (define runtime

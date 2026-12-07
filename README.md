@@ -49,7 +49,23 @@ Documentation:
 - [User Manual](docs/USER-MANUAL.md), including Windows 11 installation
 - [Native macOS installation](docs/MACOS-INSTALL.md), including the Homebrew bootstrap script
 - [API Guide](docs/API.md)
+- [Live geometry protocol](docs/GEOMETRY-STREAM-PROTOCOL.md), for building a
+  passive animated viewer in a separate process
 - [Emacs support](editors/antenna-turtle-emacs.el) for indentation and font lock
+
+For a split-screen modeling or optimization session, a passive geometry viewer
+can receive the model as it is built without changing the model source:
+
+```sh
+ANTENNA_TURTLE_GEOMETRY_STREAM=1 racket examples/geometry-stream-environment-demo.rkt
+```
+
+The viewer listens on `127.0.0.1:47177` by default. Streaming is off unless the
+environment switch is present, and a missing or slow viewer never blocks model
+construction. This repository includes a plain diagnostic receiver at
+`tools/geometry-stream-trace.rkt`; an animated renderer can be developed from
+the protocol document and the checked-in `protocol-fixtures/geometry-stream-v1`
+NDJSON samples without using Racket internals.
 
 ## Install
 

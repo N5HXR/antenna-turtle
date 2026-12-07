@@ -1,6 +1,6 @@
 # Antenna Turtle Live Geometry Protocol
 
-Status: development spike, protocol version 1
+Status: implemented viewer handoff, protocol version 1
 
 ## Purpose and boundary
 
@@ -72,8 +72,9 @@ impressed sources, matching `clear-bodies`. Mesh constraints have their own
 scope because they may also be cleared independently.
 
 The producer assigns a monotonically increasing scene revision to authoritative
-mutations. Generation and revision will be added to scene payloads during the
-incremental-stream milestone; the envelope itself remains unchanged.
+mutations. Incremental scene payloads carry their generation and revision;
+snapshot objects inherit both from `snapshot.begin`. The envelope itself is
+unchanged.
 
 ## Model context
 
@@ -257,14 +258,25 @@ The intended public surface is small:
 
 ```racket
 (geometry-stream-start! [host] [port])
+(geometry-stream-start-from-environment!)
 (geometry-stream-stop!)
 (geometry-stream-enabled?)
 (geometry-stream-status)
 (geometry-stream-send-snapshot!)
 ```
 
-Environment-based opt-in may be added after the explicit API is proven. Merely
-requiring Antenna Turtle never opens a network connection.
+For a `#lang antenna-turtle` model, set
+`ANTENNA_TURTLE_GEOMETRY_STREAM=1` to start before the first user form without
+editing the model. `ANTENNA_TURTLE_GEOMETRY_HOST` and
+`ANTENNA_TURTLE_GEOMETRY_PORT` optionally override `127.0.0.1:47177`. Values
+`0`, `false`, `no`, `off`, and the empty string disable the switch. Merely
+requiring the API from an ordinary Racket module never opens a connection.
+
+The checked-in `protocol-fixtures/geometry-stream-v1` directory is the external
+consumer contract in executable-data form. Its manifest names a complete
+scene, an incremental reset/rebuild, and an intentionally incomplete-provider
+snapshot. Consumers should parse these newline-delimited JSON files without
+importing Antenna Turtle or any Racket module.
 
 ## Development milestones and acceptance
 
@@ -359,3 +371,21 @@ dielectric cuboid. The final clear removes the cuboid scope explicitly.
 
 Acceptance: the external project can implement a viewer from this document and
 fixtures without importing Antenna Turtle internals.
+
+For the hands-on exercise, start
+`racket tools/geometry-stream-trace.rkt --port 47179`, then run
+`ANTENNA_TURTLE_GEOMETRY_STREAM=1 ANTENNA_TURTLE_GEOMETRY_PORT=47179 racket
+examples/geometry-stream-environment-demo.rkt`. No streaming call appears in
+the example. Stop and restart the trace receiver while the example waits; the
+new connection must receive the current complete snapshot.
+
+Automated handoff checks are split by responsibility:
+
+- `tests/geometry-stream-fixture-test.rkt` validates the manifest, envelopes,
+  sequence numbers, and completion declarations in the external fixtures.
+- `tests/geometry-stream-soak-test.rkt` builds 180 ten-edge candidates with no
+  receiver and a four-record queue, verifies that construction remains
+  responsive under deliberate overflow, then connects a receiver and verifies
+  recovery to the exact seven-edge final scene.
+- `tests/geometry-stream-test.rkt` exercises normal connection, reconnection,
+  live mutation, every supported object family, and explicit diagnostics.

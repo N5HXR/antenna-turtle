@@ -85,6 +85,22 @@
   (check-false (geometry-stream-enabled?))
   (check-equal? (hash-ref (geometry-stream-status) 'state) 'stopped))
 
+(test-case "environment startup is explicit and configurable"
+  (geometry-stream-stop!)
+  (parameterize
+      ([current-environment-variables
+        (environment-variables-copy (current-environment-variables))])
+    (putenv "ANTENNA_TURTLE_GEOMETRY_STREAM" "0")
+    (check-false (geometry-stream-start-from-environment!))
+    (check-false (geometry-stream-enabled?))
+    (putenv "ANTENNA_TURTLE_GEOMETRY_STREAM" "yes")
+    (putenv "ANTENNA_TURTLE_GEOMETRY_HOST" "127.0.0.1")
+    (putenv "ANTENNA_TURTLE_GEOMETRY_PORT" "1")
+    (check-true (geometry-stream-start-from-environment!))
+    (check-equal? (hash-ref (geometry-stream-status) 'host) "127.0.0.1")
+    (check-equal? (hash-ref (geometry-stream-status) 'port) 1)
+    (geometry-stream-stop!)))
+
 (test-case "connection and reconnect receive authoritative wire snapshots"
   (reset-model!)
   (model title "M2 wire snapshot" frequency 146 wire-diameter 2/1000)

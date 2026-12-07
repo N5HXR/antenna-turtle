@@ -214,6 +214,9 @@
     [(_ form ...)
      #'(#%plain-module-begin
         (reset-model!)
+        ;; Environment startup is opt-in and happens before user forms so the
+        ;; viewer sees construction from the first turtle gesture onward.
+        (geometry-stream-start-from-environment!)
         form ...
         (validate-model!)
         (validate-enabled-scenes!))]))
