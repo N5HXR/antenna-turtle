@@ -211,19 +211,20 @@
          (wire-lumped-element
           name resistance inductance capacitance (or topology 'parallel)
           origin world-direction effective-gap (add1 (length declarations)))))
+  (define reflected-marker #f)
   (when marker
     (define reflection (current-reflection-context))
     (define reflected-center (and reflection (reflect-point origin reflection)))
-    (define reflected-marker
-      (and reflection
-           (not (same-point? origin reflected-center))
-           (wire-lumped-element
-            (fresh-reflected-name name (append declarations (list marker)))
-            resistance inductance capacitance (or topology 'parallel)
-            reflected-center
-            (reflect-vector world-direction
-                            (reflection-context-normal reflection))
-            effective-gap (+ 2 (length declarations)))))
+    (set! reflected-marker
+          (and reflection
+               (not (same-point? origin reflected-center))
+               (wire-lumped-element
+                (fresh-reflected-name name (append declarations (list marker)))
+                resistance inductance capacitance (or topology 'parallel)
+                reflected-center
+                (reflect-vector world-direction
+                                (reflection-context-normal reflection))
+                effective-gap (+ 2 (length declarations)))))
     (current-wire-lumped-elements
      (append declarations (list marker)
              (if reflected-marker (list reflected-marker) '()))))
@@ -237,4 +238,10 @@
           #:topology topology #:caps caps #:gap gap
           #:width width #:depth depth #:anchor anchor
           #:priority priority #:precedence precedence)))
+  ;; A dimensional declaration has a richer solid-component representation;
+  ;; only publish the wire annotation when no such component was created.
+  (when (and marker (not solid-component))
+    (notify-model-event! 'wire-lumped-added marker)
+    (when reflected-marker
+      (notify-model-event! 'wire-lumped-added reflected-marker)))
   (or solid-component marker))

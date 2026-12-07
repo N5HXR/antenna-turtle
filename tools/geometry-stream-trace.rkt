@@ -55,7 +55,7 @@
              (hash-ref payload 'id)
              (length (hash-ref mesh 'vertices_m))
              (length (hash-ref mesh 'triangles))
-             (length (hash-ref payload 'surface_marks)))]
+             (length (hash-ref payload 'surface_marks '())))]
     [(sheet.add)
      (define payload (geometry-stream-message-payload message))
      (printf "         ~a | ~a polygons | thickness ~a m\n"
@@ -92,6 +92,25 @@
                  ""
                  (format " ~a" (hash-ref payload 'plane)))
              (hash-ref payload 'point_m))]
+    [(network.add)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         ~a | ~a~a\n"
+             (hash-ref payload 'id)
+             (hash-ref payload 'kind)
+             (if (hash-has-key? payload 'physical_length_m)
+                 (format " | length ~a m"
+                         (hash-ref payload 'physical_length_m))
+                 ""))]
+    [(protocol.diagnostic)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         ~a: ~a (~a)\n"
+             (hash-ref payload 'severity)
+             (hash-ref payload 'message)
+             (hash-ref payload 'provider "no provider"))]
+    [(snapshot.end)
+     (define payload (geometry-stream-message-payload message))
+     (unless (hash-ref payload 'complete)
+       (printf "         INCOMPLETE: one or more objects were diagnosed\n"))]
     [(operation.begin operation.end)
      (define payload (geometry-stream-message-payload message))
      (printf "         ~a | ~a\n"

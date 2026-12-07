@@ -65,6 +65,7 @@ Partial operations retain the generation and use explicit scope clears:
 - `scene.clear` with scope `wires`
 - `scene.clear` with scope `solids`
 - `scene.clear` with scope `mesh-constraints`
+- `scene.clear` with scope `nec2c-cuboids`
 
 The `solids` scope owns bodies, sheets/traces, ports, lumped components, and
 impressed sources, matching `clear-bodies`. Mesh constraints have their own
@@ -204,6 +205,23 @@ geometry has already been placed.
 - `mesh-constraint.add` carries `id`, `kind`, and `point_m`. A plane constraint
   also carries its axial `plane` and global `normal`; those fields are JSON
   `null` for a point constraint.
+- `network.add` carries an `id`, `kind`, and `name`. A `wire-port` includes its
+  terminal wire id, endpoints, direction, gap, diameter, anchor, and generated
+  flag. A `transmission-line` includes input/output port references, impedance,
+  physical length, and velocity factor. A reciprocal `y-network` includes its
+  port references and complex `y11_siemens`, `y12_siemens`, and `y22_siemens`
+  values as explicit real/imaginary pairs. A `coax` refers to its underlying
+  transmission line and shield wire ids and includes diameter and display
+  color. A `wire-lumped-element` includes its center, direction, gap, topology,
+  and nullable R/L/C values.
+- NEC2C analytic dielectric cuboids use `solid.add` with representation
+  `nec2c-analytic-cuboid`. They include the analytic size, anchor, placement,
+  normalized material, and a world-space twelve-triangle box mesh so a viewer
+  need not implement the NEC cuboid primitive.
+- `protocol.diagnostic` carries `severity`, `code`, `provider`, and `message`.
+  An active registered provider without a version-1 serializer produces this
+  record and makes `snapshot.end.complete` false. This is the conformance
+  guarantee that model objects cannot silently vanish.
 
 Incremental authoritative payloads additionally carry `generation` and
 `revision`. Snapshot objects inherit those values from `snapshot.begin` and
@@ -323,6 +341,14 @@ and mesh-constraint scopes.
 
 Acceptance: every currently supported model object is either represented or
 reported explicitly; none disappears silently.
+
+For the hands-on exercise, start
+`racket tools/geometry-stream-trace.rkt --port 47179`, then run
+`ANTENNA_TURTLE_GEOMETRY_PORT=47179 racket
+examples/geometry-stream-network-demo.rkt` in another terminal. The trace
+should show wire ports, reciprocal Y and transmission-line declarations, a
+coax declaration with its shield route, a wire lumped load, and an NEC2C
+dielectric cuboid. The final clear removes the cuboid scope explicitly.
 
 ### M6: usability and external-viewer handoff
 

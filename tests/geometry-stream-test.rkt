@@ -4,7 +4,17 @@
          racket/list
          racket/tcp
          "../antenna-turtle/main.rkt"
-         "../antenna-turtle/private/geometry-stream-protocol.rkt")
+         "../antenna-turtle/private/geometry-stream-protocol.rkt"
+         "../antenna-turtle/private/model-scene-snapshot.rkt")
+
+(define unsupported-provider-active? (box #f))
+(register-model-scene-provider!
+ (model-scene-provider
+  'geometry-stream-test-unsupported
+  (lambda () (unbox unsupported-provider-active?))
+  (lambda () 'opaque-test-state)
+  (lambda (_state thunk) (thunk))
+  #t))
 
 (define (listener-port listener)
   (define-values (_local-host local-port _remote-host _remote-port)
@@ -38,6 +48,11 @@
   (findf (lambda (message)
            (eq? type (geometry-stream-message-type message)))
          messages))
+
+(define (messages-of-type messages type)
+  (filter (lambda (message)
+            (eq? type (geometry-stream-message-type message)))
+          messages))
 
 (define (read-message/timeout input [seconds 4])
   (define result (make-channel))
@@ -282,5 +297,97 @@
       (close-input-port second-input)
       (close-output-port second-output))
     (lambda ()
+      (geometry-stream-stop!)
+      (tcp-close listener))))
+
+(test-case "remaining model objects are represented or diagnosed"
+  (reset-model!)
+  (define first-port
+    (add-wire-port-declaration 'forward #:name 'first #:gap 0.01))
+  (move forward 0.1)
+  (define second-port
+    (add-wire-port-declaration 'forward #:name 'second #:gap 0.01))
+  (move forward 0.1)
+  (define coax-output
+    (add-wire-port-declaration 'forward #:name 'coax-output #:gap 0.01))
+  (add-transmission-line-declaration
+   #:name 'feedline #:input first-port #:output second-port
+   #:impedance 75 #:physical-length 0.4 #:velocity-factor 0.8)
+  (add-y-network-declaration
+   #:name 'matching-network #:input first-port #:output second-port
+   #:y11 1+2i #:y12 -1/10 #:y22 3-4i)
+  (call-with-coax-declaration
+   (lambda () (move left 0.2))
+   #:name 'test-coax #:output coax-output
+   #:impedance 50 #:velocity-factor 0.66 #:diameter 0.004
+   #:input-gap 0.01)
+  (add-lumped-element-declaration
+   'forward #:name 'wire-load #:resistance 50 #:gap 0.01)
+  (define foam (dielectric name stream-foam er 2.5))
+  (add-model-cuboid 'nec-volume foam '(0.2 0.3 0.4))
+  (set-box! unsupported-provider-active? #t)
+  (define listener (tcp-listen 0 4 #t "127.0.0.1"))
+  (dynamic-wind
+    (lambda ()
+      (geometry-stream-start!
+       "127.0.0.1" (listener-port listener) #:retry-seconds 0.05))
+    (lambda ()
+      (define connection (accept/timeout listener))
+      (define input (car connection))
+      (define output (cdr connection))
+      (define snapshot (read-through-snapshot input))
+      (define networks (messages-of-type snapshot 'network.add))
+      (check-equal? (length networks) 9)
+      (check-equal?
+       (sort (map (lambda (message)
+                    (hash-ref (geometry-stream-message-payload message) 'kind))
+                  networks)
+             string<?)
+       '("coax" "transmission-line" "transmission-line"
+         "wire-lumped-element" "wire-port" "wire-port" "wire-port"
+         "wire-port" "y-network"))
+      (define cuboid
+        (findf (lambda (message)
+                 (equal? "nec2c-analytic-cuboid"
+                         (hash-ref (geometry-stream-message-payload message)
+                                   'representation #f)))
+               (messages-of-type snapshot 'solid.add)))
+      (check-not-false cuboid)
+      (check-equal?
+       (length (hash-ref (hash-ref (geometry-stream-message-payload cuboid)
+                                  'mesh)
+                         'triangles))
+       12)
+      (define diagnostic (message-of-type snapshot 'protocol.diagnostic))
+      (check-equal?
+       (hash-ref (geometry-stream-message-payload diagnostic) 'provider)
+       "geometry-stream-test-unsupported")
+      (check-false
+       (hash-ref (geometry-stream-message-payload
+                  (message-of-type snapshot 'snapshot.end))
+                 'complete))
+
+      ;; The same object families also arrive incrementally after connection.
+      (move forward 0.1)
+      (add-wire-port-declaration 'forward #:name 'live-port #:gap 0.01)
+      (define live-network
+        (geometry-stream-message-payload
+         (last (read-through-type input 'network.add))))
+      (check-equal? (hash-ref live-network 'kind) "wire-port")
+      (add-model-cuboid 'live-nec-volume foam '(0.1 0.1 0.1))
+      (define live-cuboid
+        (geometry-stream-message-payload
+         (last (read-through-type input 'solid.add))))
+      (check-equal? (hash-ref live-cuboid 'representation)
+                    "nec2c-analytic-cuboid")
+      (clear-model-cuboids)
+      (define cuboid-clear
+        (geometry-stream-message-payload
+         (last (read-through-type input 'scene.clear))))
+      (check-equal? (hash-ref cuboid-clear 'scope) "nec2c-cuboids")
+      (close-input-port input)
+      (close-output-port output))
+    (lambda ()
+      (set-box! unsupported-provider-active? #f)
       (geometry-stream-stop!)
       (tcp-close listener))))

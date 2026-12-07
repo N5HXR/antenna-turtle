@@ -6,7 +6,11 @@
          (prefix-in m: manifold)
          "core.rkt"
          "geometry-stream-protocol.rkt"
-         "solid-core.rkt")
+         "solid-core.rkt"
+         "model-scene-snapshot.rkt"
+         "nec2c-dielectric.rkt"
+         "wire-lumped.rkt"
+         "wire-network.rkt")
 
 (provide
  geometry-stream-start!
@@ -223,6 +227,158 @@
                (point->jsexpr (mesh-constraint-normal constraint))
                'null)))
 
+(define (complex->jsexpr value)
+  (hasheq 'real (finite-json-number (real-part value))
+          'imaginary (finite-json-number (imag-part value))))
+
+(define (wire-port-reference->jsexpr port)
+  (hasheq 'name (name->json (wire-port-declaration-name port))
+          'wire_id (format "wire:~a"
+                           (wire-edge-id (wire-port-declaration-edge port)))
+          'negative_m (point->jsexpr (wire-port-negative-point port))
+          'positive_m (point->jsexpr (wire-port-positive-point port))))
+
+(define (wire-network->jsexpr declaration)
+  (cond
+    [(wire-port-declaration? declaration)
+     (hasheq 'id (format "network:port:~a"
+                         (wire-port-declaration-name declaration))
+             'kind "wire-port"
+             'name (name->json (wire-port-declaration-name declaration))
+             'terminal (wire-port-reference->jsexpr declaration)
+             'direction (point->jsexpr
+                         (wire-port-declaration-direction declaration))
+             'gap_m (finite-json-number
+                     (wire-port-declaration-gap declaration))
+             'diameter_m (finite-json-number
+                          (wire-port-declaration-diameter declaration))
+             'anchor (name->json (wire-port-declaration-anchor declaration))
+             'generated (wire-port-declaration-generated? declaration))]
+    [(wire-transmission-line? declaration)
+     (hasheq 'id (format "network:transmission-line:~a"
+                         (wire-transmission-line-name declaration))
+             'kind "transmission-line"
+             'name (name->json (wire-transmission-line-name declaration))
+             'input (wire-port-reference->jsexpr
+                     (wire-transmission-line-input-port declaration))
+             'output (wire-port-reference->jsexpr
+                      (wire-transmission-line-output-port declaration))
+             'impedance_ohms (finite-json-number
+                              (wire-transmission-line-impedance declaration))
+             'physical_length_m
+             (finite-json-number
+              (wire-transmission-line-physical-length declaration))
+             'velocity_factor
+             (finite-json-number
+              (wire-transmission-line-velocity-factor declaration)))]
+    [(wire-y-network? declaration)
+     (hasheq 'id (format "network:y:~a" (wire-y-network-name declaration))
+             'kind "y-network"
+             'name (name->json (wire-y-network-name declaration))
+             'input (wire-port-reference->jsexpr
+                     (wire-y-network-input-port declaration))
+             'output (wire-port-reference->jsexpr
+                      (wire-y-network-output-port declaration))
+             'y11_siemens (complex->jsexpr (wire-y-network-y11 declaration))
+             'y12_siemens (complex->jsexpr (wire-y-network-y12 declaration))
+             'y22_siemens (complex->jsexpr (wire-y-network-y22 declaration)))]
+    [(wire-coax-declaration? declaration)
+     (hasheq 'id (format "network:coax:~a"
+                         (wire-coax-declaration-name declaration))
+             'kind "coax"
+             'name (name->json (wire-coax-declaration-name declaration))
+             'input (wire-port-reference->jsexpr
+                     (wire-coax-declaration-input-port declaration))
+             'output (wire-port-reference->jsexpr
+                      (wire-coax-declaration-output-port declaration))
+             'line_id (format "network:transmission-line:~a"
+                              (wire-transmission-line-name
+                               (wire-coax-declaration-line declaration)))
+             'shield_wire_ids
+             (for/list ([edge (in-list
+                               (wire-coax-declaration-shield-edges declaration))])
+               (format "wire:~a" (wire-edge-id edge)))
+             'diameter_m
+             (finite-json-number (wire-coax-declaration-diameter declaration))
+             'color (name->json (wire-coax-declaration-color declaration)))]
+    [(wire-lumped-element? declaration)
+     (hasheq 'id (format "network:lumped:~a"
+                         (wire-lumped-element-name declaration))
+             'kind "wire-lumped-element"
+             'name (name->json (wire-lumped-element-name declaration))
+             'resistance_ohms
+             (nullable-number (wire-lumped-element-resistance declaration))
+             'inductance_h
+             (nullable-number (wire-lumped-element-inductance declaration))
+             'capacitance_f
+             (nullable-number (wire-lumped-element-capacitance declaration))
+             'topology (name->json (wire-lumped-element-topology declaration))
+             'center_m (point->jsexpr (wire-lumped-element-center declaration))
+             'direction (point->jsexpr
+                         (wire-lumped-element-direction declaration))
+             'gap_m (finite-json-number (wire-lumped-element-gap declaration)))]
+    [else
+     (raise-argument-error 'wire-network->jsexpr
+                           "wire network declaration" declaration)]))
+
+(define cuboid-triangles
+  '((0 4 6) (0 6 2) (1 3 7) (1 7 5)
+    (0 1 5) (0 5 4) (2 6 7) (2 7 3)
+    (0 2 3) (0 3 1) (4 5 7) (4 7 6)))
+
+(define (nec2c-cuboid->jsexpr cuboid)
+  (define-values (minimum maximum) (model-cuboid-bounds cuboid))
+  (define vertices
+    (for*/list ([x (in-list (list (first minimum) (first maximum)))]
+                [y (in-list (list (second minimum) (second maximum)))]
+                [z (in-list (list (third minimum) (third maximum)))])
+      (map finite-json-number (list x y z))))
+  (hasheq
+   'id (format "cuboid:~a" (model-cuboid-name cuboid))
+   'name (name->json (model-cuboid-name cuboid))
+   'representation "nec2c-analytic-cuboid"
+   'material (geometry-stream-material->jsexpr (model-cuboid-material cuboid))
+   'size_m (map finite-json-number (model-cuboid-size cuboid))
+   'anchor (name->json (model-cuboid-anchor cuboid))
+   'placement_transform (transform->jsexpr (model-cuboid-placement cuboid))
+   'mesh (hasheq 'vertices_m vertices 'triangles cuboid-triangles)))
+
+(define (cuboid-has-solid-representation? cuboid)
+  ;; The full solid backend records a cuboid twice under one effective name:
+  ;; once as its Manifold body and once as the backend-neutral analytic NEC
+  ;; primitive.  The body is the richer representation, so do not draw both.
+  (for/or ([body (in-list (model-bodies))])
+    (equal? (model-cuboid-name cuboid) (solid-body-name body))))
+
+(define (streamed-nec2c-cuboids)
+  (filter (lambda (cuboid)
+            (not (cuboid-has-solid-representation? cuboid)))
+          (model-cuboids)))
+
+(define (streamed-wire-lumped-elements)
+  (filter
+   (lambda (element)
+     (not (for/or ([component (in-list (model-components))])
+            (equal? (wire-lumped-element-name element)
+                    (lumped-component-name component)))))
+   (model-wire-lumped-elements)))
+
+(define represented-provider-names
+  '(wires wire-networks wire-lumped-elements solid-geometry mesh-constraints
+          nec2c-dielectric-cuboids))
+
+(define (provider-diagnostic-records)
+  (for/list ([provider (in-list (model-scene-providers))]
+             #:when (and ((model-scene-provider-active? provider))
+                         (not (memq (model-scene-provider-name provider)
+                                    represented-provider-names))))
+    (stream-record
+     'protocol.diagnostic
+     (hasheq 'severity "warning"
+             'code "unsupported-scene-provider"
+             'provider (name->json (model-scene-provider-name provider))
+             'message "active scene provider has no geometry-stream representation"))))
+
 (define (capture-snapshot generation revision)
   ;; Convert the live mutable graph completely on the caller's thread. The
   ;; network worker receives only immutable JSON-compatible values.
@@ -240,6 +396,16 @@
     (for/list ([constraint (in-list (model-mesh-constraints))]
                [index (in-naturals 1)])
       (mesh-constraint->jsexpr constraint index)))
+  (define network-payloads
+    (map wire-network->jsexpr
+         (append (model-wire-ports)
+                 (model-wire-transmission-lines)
+                 (model-wire-y-networks)
+                 (model-wire-coaxes)
+                 (streamed-wire-lumped-elements))))
+  (define cuboid-payloads
+    (map nec2c-cuboid->jsexpr (streamed-nec2c-cuboids)))
+  (define diagnostics (provider-diagnostic-records))
   (define object-counts
     (hasheq 'wires (length wire-payloads)
             'solids (length body-payloads)
@@ -247,7 +413,10 @@
             'ports (length port-payloads)
             'lumped (length component-payloads)
             'sources (length source-payloads)
-            'mesh_constraints (length constraint-payloads)))
+            'mesh_constraints (length constraint-payloads)
+            'networks (length network-payloads)
+            'nec2c_cuboids (length cuboid-payloads)
+            'diagnostics (length diagnostics)))
   (define (payload-records type payloads)
     (for/list ([payload (in-list payloads)])
       (stream-record type payload)))
@@ -268,16 +437,19 @@
     (payload-records 'lumped.add component-payloads)
     (payload-records 'source.add source-payloads)
     (payload-records 'mesh-constraint.add constraint-payloads)
+    (payload-records 'network.add network-payloads)
+    (payload-records 'solid.add cuboid-payloads)
+    diagnostics
     (list
      (stream-record
       'snapshot.end
       (hasheq 'generation generation
               'revision revision
-              'complete #t))))))
+              'complete (null? diagnostics)))))))
 
 (define authoritative-object-types
   '(wire.add solid.add sheet.add port.add lumped.add source.add
-             mesh-constraint.add))
+             mesh-constraint.add network.add protocol.diagnostic))
 
 (define (snapshot-content snapshot)
   (filter (lambda (record)
@@ -296,7 +468,15 @@
           'ports (count 'port.add)
           'lumped (count 'lumped.add)
           'sources (count 'source.add)
-          'mesh_constraints (count 'mesh-constraint.add)))
+          'mesh_constraints (count 'mesh-constraint.add)
+          'networks (count 'network.add)
+          'diagnostics (count 'protocol.diagnostic)))
+
+(define (record-representation=? record representation)
+  (and (hash? (stream-record-payload record))
+       (equal? representation
+               (hash-ref (stream-record-payload record)
+                         'representation #f))))
 
 (define (content->snapshot generation revision content)
   (captured-snapshot
@@ -314,7 +494,10 @@
       'snapshot.end
       (hasheq 'generation generation
               'revision revision
-              'complete #t))))))
+              'complete
+              (not (for/or ([record (in-list content)])
+                     (eq? 'protocol.diagnostic
+                          (stream-record-type record))))))))))
 
 (define (updated-snapshot previous event generation revision records)
   (cond
@@ -323,16 +506,27 @@
      (define content (snapshot-content previous))
      (define filtered
        (case event
-         [(wires-cleared)
+        [(wires-cleared)
           (filter (lambda (record)
-                    (not (eq? 'wire.add (stream-record-type record))))
+                    (not (memq (stream-record-type record)
+                               '(wire.add network.add))))
                   content)]
          [(solids-cleared)
           (filter
            (lambda (record)
-             (not (memq (stream-record-type record)
-                        '(solid.add sheet.add port.add lumped.add source.add))))
+             (not
+              (or (memq (stream-record-type record)
+                        '(sheet.add port.add lumped.add source.add))
+                  (and (eq? 'solid.add (stream-record-type record))
+                       ;; NEC analytic cuboids have an independent lifecycle.
+                       (not (record-representation=?
+                             record "nec2c-analytic-cuboid"))))))
            content)]
+         [(nec2c-cuboids-cleared)
+          (filter (lambda (record)
+                    (not (record-representation=?
+                          record "nec2c-analytic-cuboid")))
+                  content)]
          [(mesh-constraints-cleared)
           (filter (lambda (record)
                     (not (eq? 'mesh-constraint.add
@@ -640,6 +834,20 @@
             (mesh-constraint->jsexpr
              value (length (model-mesh-constraints)))
             generation revision)))]
+        [(wire-network-added wire-lumped-added)
+         (list
+          (stream-record
+           'network.add
+           (authoritative-payload
+            (wire-network->jsexpr value) generation revision)))]
+        [(nec2c-cuboid-added)
+         (if (cuboid-has-solid-representation? value)
+             '()
+             (list
+              (stream-record
+               'solid.add
+               (authoritative-payload
+                (nec2c-cuboid->jsexpr value) generation revision))))]
         [(solids-cleared)
          (list
           (stream-record
@@ -652,6 +860,13 @@
           (stream-record
            'scene.clear
            (hasheq 'scope "mesh-constraints"
+                   'generation generation
+                   'revision revision)))]
+        [(nec2c-cuboids-cleared)
+         (list
+          (stream-record
+           'scene.clear
+           (hasheq 'scope "nec2c-cuboids"
                    'generation generation
                    'revision revision)))]
         [(model-reset)
