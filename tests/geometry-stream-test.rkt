@@ -39,6 +39,26 @@
            (eq? type (geometry-stream-message-type message)))
          messages))
 
+(define (read-message/timeout input [seconds 4])
+  (define result (make-channel))
+  (define worker
+    (thread
+     (lambda ()
+       (channel-put result (read-geometry-stream-message input)))))
+  (define message (sync/timeout seconds result))
+  (unless message
+    (kill-thread worker)
+    (fail-check "timed out waiting for geometry-stream message"))
+  message)
+
+(define (read-through-type input type)
+  (let loop ([messages '()])
+    (define message (read-message/timeout input))
+    (define updated (cons message messages))
+    (if (eq? type (geometry-stream-message-type message))
+        (reverse updated)
+        (loop updated))))
+
 (test-case "start is nonblocking when no viewer is available"
   (reset-model!)
   (define started (current-inexact-milliseconds))
@@ -98,6 +118,70 @@
       (check-not-false (message-of-type second-messages 'wire.add))
       (close-input-port second-input)
       (close-output-port second-output))
+    (lambda ()
+      (geometry-stream-stop!)
+      (tcp-close listener))))
+
+(test-case "live wire lifecycle carries metadata, narrative, and generations"
+  (reset-model!)
+  (define listener (tcp-listen 0 4 #t "127.0.0.1"))
+  (dynamic-wind
+    (lambda ()
+      (geometry-stream-start!
+       "127.0.0.1" (listener-port listener) #:retry-seconds 0.05))
+    (lambda ()
+      (define connection (accept/timeout listener))
+      (define input (car connection))
+      (define output (cdr connection))
+      (read-through-snapshot input)
+
+      (wire-material copper)
+      (wire-diameter (* 2 millimeters))
+      (with-wire-coating material ptfe diameter (* 4 millimeters)
+        (mark-wire-path feedline
+          (with-wire
+            (move forward 1 feed center)
+            (turn-z 35)
+            (move forward 1/2))))
+      (define live-messages (read-through-type input 'wire.add))
+      (check-not-false (message-of-type live-messages 'operation.begin))
+      (check-not-false (message-of-type live-messages 'turtle.move))
+      (check-not-false (message-of-type live-messages 'operation.end))
+      (define wire-message (message-of-type live-messages 'wire.add))
+      (define wire (geometry-stream-message-payload wire-message))
+      (check-equal? (hash-ref wire 'diameter_m) 0.002)
+      (check-equal? (hash-ref (hash-ref wire 'material) 'name) "copper")
+      (check-equal? (hash-ref (hash-ref wire 'coating) 'outside_diameter_m)
+                    0.004)
+      (check-equal? (hash-ref (hash-ref wire 'feed) 'location) "center")
+      (check-equal? (hash-ref wire 'path_marks) '("feedline"))
+      (check-equal? (hash-ref wire 'generation) 0)
+      (check-equal? (hash-ref wire 'revision) 1)
+
+      (clear-wires)
+      (define clear-message
+        (last (read-through-type input 'scene.clear)))
+      (check-equal? (hash-ref (geometry-stream-message-payload clear-message)
+                              'scope)
+                    "wires")
+
+      (reset-model!)
+      (define reset-messages (read-through-type input 'model.context))
+      (define reset-message (message-of-type reset-messages 'scene.reset))
+      (check-not-false reset-message)
+      (check-equal?
+       (hash-ref (geometry-stream-message-payload reset-message) 'generation)
+       1)
+
+      ;; An optimizer-style next candidate rebuild continues in the new
+      ;; generation without restarting the producer session.
+      (with-wire (move forward 1/4))
+      (define rebuilt (last (read-through-type input 'wire.add)))
+      (check-equal?
+       (hash-ref (geometry-stream-message-payload rebuilt) 'generation)
+       1)
+      (close-input-port input)
+      (close-output-port output))
     (lambda ()
       (geometry-stream-stop!)
       (tcp-close listener))))

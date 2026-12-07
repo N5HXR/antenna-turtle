@@ -21,7 +21,39 @@
             (hash-ref context 'title)
             (hash-ref context 'frequency_mhz)
             (hash-ref context 'wavelength_m)
-            (hash-ref context 'reference_impedance_ohms))))
+            (hash-ref context 'reference_impedance_ohms)))
+  (case (geometry-stream-message-type message)
+    [(wire.add)
+     (define wire (geometry-stream-message-payload message))
+     (define material (hash-ref wire 'material))
+     (define feed (hash-ref wire 'feed))
+     (printf "         ~a | diameter ~a m | ~a | marks ~a~a | gen ~a rev ~a\n"
+             (hash-ref wire 'id)
+             (hash-ref wire 'diameter_m)
+             (hash-ref material 'name)
+             (hash-ref wire 'path_marks)
+             (if (eq? feed 'null)
+                 ""
+                 (format " | feed ~a" (hash-ref feed 'location)))
+             (hash-ref wire 'generation "snapshot")
+             (hash-ref wire 'revision "snapshot"))]
+    [(scene.clear)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         scope ~a | gen ~a rev ~a\n"
+             (hash-ref payload 'scope)
+             (hash-ref payload 'generation)
+             (hash-ref payload 'revision))]
+    [(scene.reset)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         generation ~a | revision ~a\n"
+             (hash-ref payload 'generation)
+             (hash-ref payload 'revision))]
+    [(operation.begin operation.end)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         ~a | ~a\n"
+             (hash-ref payload 'id)
+             (hash-ref payload 'kind))]
+    [else (void)]))
 
 (define (trace-connection input output sessions)
   (let loop ()

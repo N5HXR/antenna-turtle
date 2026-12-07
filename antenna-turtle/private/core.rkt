@@ -40,6 +40,8 @@
  ;; intended as surface DSL operations.
  register-model-reset-hook!
  register-wire-clear-hook!
+ register-model-event-hook!
+ notify-model-context-changed!
  clone-antenna-model
  copy-wire-edge-metadata!
  set-wire-edge-provenance!
@@ -354,6 +356,7 @@
 (define current-turtle-event-handler (make-parameter #f))
 (define model-reset-hooks '())
 (define wire-clear-hooks '())
+(define model-event-hooks '())
 
 (define (wire-path-mark-name value)
   (unless (or (symbol? value)
@@ -392,6 +395,27 @@
      'register-wire-clear-hook! "(procedure-arity-includes/c 0)" hook))
   (unless (memq hook wire-clear-hooks)
     (set! wire-clear-hooks (append wire-clear-hooks (list hook))))
+  (void))
+
+;; Backends that mirror the live model subscribe here rather than attempting
+;; to reconstruct authoritative geometry from turtle gestures. A model event
+;; carries a symbolic kind and the newly-created object (or #f for lifecycle
+;; events). Hooks run synchronously, so subscribers must only copy data and
+;; enqueue nonblocking work.
+(define (register-model-event-hook! hook)
+  (unless (and (procedure? hook) (procedure-arity-includes? hook 2))
+    (raise-argument-error
+     'register-model-event-hook! "(procedure-arity-includes/c 2)" hook))
+  (unless (memq hook model-event-hooks)
+    (set! model-event-hooks (append model-event-hooks (list hook))))
+  (void))
+
+(define (notify-model-event! event value)
+  (for ([hook (in-list model-event-hooks)])
+    (hook event value)))
+
+(define (notify-model-context-changed!)
+  (notify-model-event! 'model-context-changed #f)
   (void))
 
 ;; Model settings retain the same zero/one-argument interface as ordinary
@@ -689,6 +713,7 @@
   (clear-construction-state!
    (turtle-state-base-diameter (current-turtle-state)))
   (for ([hook (in-list wire-clear-hooks)]) (hook))
+  (notify-model-event! 'wires-cleared #f)
   (void))
 
 (define (reset-model!)
@@ -705,6 +730,7 @@
   (maximum-nec2c-patch-length-override #f)
   (snap-length-override #f)
   (model-frequency 141/10)
+  (notify-model-event! 'model-reset #f)
   (void))
 
 (define (validate-model!)
@@ -1406,6 +1432,7 @@
      (set-wire-edge-shake-protected!
       new-edge (current-wire-shake-protection))
      (set-antenna-model-edges! m (append edges (list new-edge)))
+     (notify-model-event! 'wire-added new-edge)
      (when (pending-feed-location) (pending-feed-location #f))])
   (values (vertex-point start) (vertex-point end)))
 
@@ -1439,7 +1466,8 @@
     (set-wire-edge-maximum-segment-length! reflected-edge max-length)
     (set-wire-edge-path-marks! reflected-edge path-marks)
     (set-wire-edge-shake-protected! reflected-edge shake-protected?)
-    (set-antenna-model-edges! m (append edges (list reflected-edge))))
+    (set-antenna-model-edges! m (append edges (list reflected-edge)))
+    (notify-model-event! 'wire-added reflected-edge))
   (void))
 
 (define (reflect-point-across-plane point anchor normal)

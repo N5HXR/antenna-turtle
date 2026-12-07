@@ -15,9 +15,12 @@
 
 (struct stream-record (type payload) #:transparent)
 (struct captured-snapshot (generation revision records) #:transparent)
+(struct incremental-command (generation revision records) #:transparent)
+(struct narrative-command (generation revision records) #:transparent)
 (struct stream-runtime
   (host port session retry-seconds commands custodian worker
-        sequence generation revision snapshot state dropped last-error)
+        sequence generation revision snapshot state dropped last-error
+        previous-handler installed-handler operation)
   #:mutable
   #:transparent)
 
@@ -148,12 +151,27 @@
                    (stream-record-type record)
                    (stream-record-payload record))))
 
+(define (write-records! runtime output records)
+  (for ([record (in-list records)])
+    (write-record! runtime output
+                   (stream-record-type record)
+                   (stream-record-payload record))))
+
 (define (record-runtime-error! runtime error)
   (runtime-update!
    runtime
    (lambda (current)
      (set-stream-runtime-state! current 'retrying)
      (set-stream-runtime-last-error! current (exn-message error)))))
+
+(define (record-publish-error! runtime error)
+  (when runtime
+    (runtime-update!
+     runtime
+     (lambda (current)
+       (set-stream-runtime-dropped!
+        current (add1 (stream-runtime-dropped current)))
+       (set-stream-runtime-last-error! current (exn-message error))))))
 
 (define (set-runtime-state! runtime state [error #f])
   (runtime-update!
@@ -162,26 +180,61 @@
      (set-stream-runtime-state! current state)
      (set-stream-runtime-last-error! current error))))
 
-(define (connected-loop runtime input output sent-revision)
-  (let loop ([sent-revision sent-revision])
+(define (connected-loop runtime input output sent-generation sent-revision)
+  (let loop ([sent-generation sent-generation]
+             [sent-revision sent-revision])
     (define command
       (sync/timeout
        (stream-runtime-retry-seconds runtime)
        (stream-runtime-commands runtime)))
     (define latest (runtime-snapshot-copy runtime))
+    (define latest-generation (captured-snapshot-generation latest))
+    (define latest-revision (captured-snapshot-revision latest))
     (cond
       [(eq? command 'stop) (void)]
-      [(> (captured-snapshot-revision latest) sent-revision)
+      [(incremental-command? command)
+       (define generation (incremental-command-generation command))
+       (define revision (incremental-command-revision command))
+       (cond
+         ;; Stale queue entries are already represented by the snapshot sent
+         ;; at connection time or by a later authoritative mutation.
+         [(or (< generation sent-generation)
+              (and (= generation sent-generation)
+                   (<= revision sent-revision)))
+          (loop sent-generation sent-revision)]
+         [(or (and (= generation sent-generation)
+                   (= revision (add1 sent-revision)))
+              (and (= generation (add1 sent-generation))
+                   (= revision 0)))
+          (write-records! runtime output
+                          (incremental-command-records command))
+          (loop generation revision)]
+         [else
+          ;; A bounded-queue drop or generation gap is repaired with a full
+          ;; replacement snapshot before any further incremental work.
+          (write-snapshot! runtime output latest)
+          (loop latest-generation latest-revision)])]
+      [(narrative-command? command)
+       ;; Gesture narration describes the scene revision that was current
+       ;; when the gesture happened. Do not replay stale animation after a
+       ;; reconnecting viewer has already received a newer full snapshot.
+       (when (and (= (narrative-command-generation command) sent-generation)
+                  (= (narrative-command-revision command) sent-revision))
+         (write-records! runtime output (narrative-command-records command)))
+       (loop sent-generation sent-revision)]
+      [(or (> latest-generation sent-generation)
+           (and (= latest-generation sent-generation)
+                (> latest-revision sent-revision)))
        (write-snapshot! runtime output latest)
-       (loop (captured-snapshot-revision latest))]
+       (loop latest-generation latest-revision)]
       [else
        ;; Heartbeats make a passive connection failure observable even while
        ;; the model is idle. A failed write transfers control to reconnect.
        (write-record!
         runtime output 'heartbeat
-        (hasheq 'generation (captured-snapshot-generation latest)
-                'revision (captured-snapshot-revision latest)))
-       (loop sent-revision)])))
+        (hasheq 'generation latest-generation
+                'revision latest-revision))
+       (loop sent-generation sent-revision)])))
 
 (define (run-worker runtime)
   (let reconnect ()
@@ -210,6 +263,7 @@
           (define snapshot (runtime-snapshot-copy runtime))
           (write-snapshot! runtime output snapshot)
           (connected-loop runtime input output
+                          (captured-snapshot-generation snapshot)
                           (captured-snapshot-revision snapshot)))
         (lambda ()
           (close-input-port input)
@@ -218,6 +272,137 @@
 
 (define (valid-port? value)
   (and (exact-integer? value) (<= 1 value 65535)))
+
+(define (enqueue-command! runtime command)
+  (unless
+      (sync/timeout 0
+                    (async-channel-put-evt
+                     (stream-runtime-commands runtime) command))
+    (runtime-update!
+     runtime
+     (lambda (current)
+       (set-stream-runtime-dropped!
+        current (add1 (stream-runtime-dropped current))))))
+  (void))
+
+(define (active-runtime-copy)
+  (with-runtime-lock (lambda () active-runtime)))
+
+(define (next-operation-id! runtime)
+  (with-runtime-lock
+   (lambda ()
+     (define next (add1 (stream-runtime-operation runtime)))
+     (set-stream-runtime-operation! runtime next)
+     (format "operation:~a" next))))
+
+(define (publish-narrative! event arguments)
+  (define runtime (active-runtime-copy))
+  (when runtime
+    (define operation (next-operation-id! runtime))
+    (define kind (symbol->string event))
+    (define detail
+      (case event
+        [(move)
+         (hasheq 'operation operation
+                 'from_m (point->jsexpr (first arguments))
+                 'to_m (point->jsexpr (second arguments))
+                 'wire_active (current-wire-active?))]
+        [(turn)
+         (hasheq 'operation operation
+                 'degrees (finite-json-number (first arguments))
+                 'axis (map finite-json-number (rest arguments)))]
+        [else
+         (hasheq 'operation operation
+                 'position_m (point->jsexpr (current-position)))]))
+    (define narrative-type
+      (case event
+        [(move) 'turtle.move]
+        [(turn) 'turtle.turn]
+        [(push) 'turtle.push]
+        [(pop) 'turtle.pop]
+        [else 'turtle.state]))
+    (enqueue-command!
+     runtime
+     (narrative-command
+      (stream-runtime-generation runtime)
+      (stream-runtime-revision runtime)
+      (list
+       (stream-record 'operation.begin
+                      (hasheq 'id operation 'kind kind))
+       (stream-record narrative-type detail)
+       (stream-record 'operation.end
+                      (hasheq 'id operation 'kind kind)))))))
+
+(define (make-stream-handler previous)
+  (lambda (event . arguments)
+    (when previous (apply previous event arguments))
+    ;; A disconnected or malformed stream must never affect geometry.
+    (with-handlers ([exn:fail?
+                     (lambda (error)
+                       (record-publish-error! (active-runtime-copy) error))])
+      (publish-narrative! event arguments))))
+
+(define (authoritative-payload payload generation revision)
+  (hash-set (hash-set payload 'generation generation)
+            'revision revision))
+
+(define (publish-model-event/unsafe! event value)
+  (define runtime (active-runtime-copy))
+  (when runtime
+    (define old-generation (stream-runtime-generation runtime))
+    (define old-revision (stream-runtime-revision runtime))
+    (define generation
+      (if (eq? event 'model-reset) (add1 old-generation) old-generation))
+    (define revision
+      (if (eq? event 'model-reset) 0 (add1 old-revision)))
+    ;; Capture a complete recovery image on the modeling thread before the
+    ;; worker can observe the new revision.
+    (define snapshot (capture-snapshot generation revision))
+    (define records
+      (case event
+        [(wire-added)
+         (list
+          (stream-record
+           'wire.add
+           (authoritative-payload
+            (wire-edge->jsexpr value) generation revision)))]
+        [(wires-cleared)
+         (list
+          (stream-record
+           'scene.clear
+           (hasheq 'scope "wires"
+                   'generation generation
+                   'revision revision)))]
+        [(model-reset)
+         (list
+          (stream-record
+           'scene.reset
+           (hasheq 'generation generation 'revision revision))
+          (stream-record 'model.context (current-model-context-jsexpr)))]
+        [(model-context-changed)
+         (list (stream-record 'model.context
+                              (current-model-context-jsexpr)))]
+        [else '()]))
+    (unless (null? records)
+      (runtime-update!
+       runtime
+       (lambda (current)
+         (set-stream-runtime-generation! current generation)
+         (set-stream-runtime-revision! current revision)
+         (set-stream-runtime-snapshot! current snapshot)))
+      (enqueue-command!
+       runtime (incremental-command generation revision records)))))
+
+(define (publish-model-event! event value)
+  ;; Model event hooks run inside the authoritative mutation. Streaming is an
+  ;; observer, so its serialization and queueing failures are status only.
+  (with-handlers ([exn:fail?
+                   (lambda (error)
+                     (record-publish-error! (active-runtime-copy) error))])
+    (publish-model-event/unsafe! event value)))
+
+;; Register once at module load. The hook is inert until streaming is enabled.
+(register-model-event-hook! publish-model-event!)
 
 (define (geometry-stream-start!
          [host default-geometry-stream-host]
@@ -240,12 +425,15 @@
   (define revision 0)
   (define commands (make-async-channel queue-limit))
   (define custodian (make-custodian))
+  (define previous-handler (current-turtle-event-handler))
+  (define installed-handler (make-stream-handler previous-handler))
   (define runtime
     (stream-runtime
      host port (fresh-session-id) retry-seconds commands custodian #f
      0 generation revision (capture-snapshot generation revision)
-     'starting 0 #f))
+     'starting 0 #f previous-handler installed-handler 0))
   (with-runtime-lock (lambda () (set! active-runtime runtime)))
+  (current-turtle-event-handler installed-handler)
   (parameterize ([current-custodian custodian])
     (set-stream-runtime-worker!
      runtime (thread (lambda () (run-worker runtime)))))
@@ -259,6 +447,10 @@
        (set! active-runtime #f)
        found)))
   (when runtime
+    (when (eq? (current-turtle-event-handler)
+               (stream-runtime-installed-handler runtime))
+      (current-turtle-event-handler
+       (stream-runtime-previous-handler runtime)))
     (set-stream-runtime-state! runtime 'stopped)
     (custodian-shutdown-all (stream-runtime-custodian runtime)))
   (void))
@@ -299,13 +491,5 @@
      (set-stream-runtime-snapshot! current snapshot)))
   ;; Never wait for a full command queue. The worker also compares snapshot
   ;; revisions on every heartbeat, so dropping this wakeup cannot lose state.
-  (unless
-      (sync/timeout 0
-                    (async-channel-put-evt
-                     (stream-runtime-commands runtime) 'snapshot))
-    (runtime-update!
-     runtime
-     (lambda (current)
-       (set-stream-runtime-dropped!
-        current (add1 (stream-runtime-dropped current))))))
+  (enqueue-command! runtime 'snapshot)
   (void))

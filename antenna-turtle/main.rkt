@@ -148,6 +148,7 @@
              set-wire-coating! call-with-wire-coating
              model-has-wire-coatings?
              register-model-reset-hook! current-turtle-affine-transform
+             register-model-event-hook! notify-model-context-changed!
              set-wire-diameter-for-geometry!
              current-turtle-event-handler current-wire-active?
              clone-antenna-model
@@ -621,7 +622,11 @@
               [(wire-material) #`(wire-material #,value)]
               [(wire-conductivity) #`(wire-conductivity #,value)]
               [(impedance)     #`(model-impedance #,value)])))))
-  #`(begin #,@forms))
+  #`(begin
+      #,@forms
+      ;; Publish one complete replacement context after the declarative form
+      ;; has applied its settings in dependency order.
+      (notify-model-context-changed!)))
 
 (define-syntax-rule (with-wire body ...)
   (call-with-wire (lambda () body ...)))

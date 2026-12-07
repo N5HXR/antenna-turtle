@@ -249,6 +249,14 @@ reconnect with increasing sequence numbers and another complete wire snapshot.
 Acceptance: a dipole, bent wire, and optimizer-like rebuild produce ordered,
 recoverable traces suitable for animated drawing.
 
+For the hands-on exercise, start
+`racket tools/geometry-stream-trace.rkt --port 47179`, then run
+`ANTENNA_TURTLE_GEOMETRY_PORT=47179 racket
+examples/geometry-stream-live-demo.rkt` in another terminal. The trace should
+show operation-delimited turtle gestures followed by authoritative `wire.add`
+records, an explicit wire-scope clear, and three successive scene generations
+for the optimizer-like rebuild.
+
 ### M4: physical geometry and annotations
 
 - Solid bodies and surface meshes
