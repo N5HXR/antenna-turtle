@@ -6,6 +6,7 @@
          racket/string
          "core.rkt"
          "material.rkt"
+         "model-scene-snapshot.rkt"
          "export-common.rkt")
 
 (provide
@@ -67,10 +68,30 @@
 (define current-nec2c-dielectric-mesh
   (make-parameter (nec2c-dielectric-mesh-spec 0.5 1000 2.0)))
 
+(struct nec2c-cuboid-scene (cuboids mesh) #:transparent)
+
+(register-model-scene-provider!
+ (model-scene-provider
+  'nec2c-dielectric-cuboids
+  (lambda () (pair? (current-model-cuboids)))
+  (lambda ()
+    (nec2c-cuboid-scene (current-model-cuboids)
+                        (current-nec2c-dielectric-mesh)))
+  (lambda (scene thunk)
+    (parameterize ([current-model-cuboids
+                    (nec2c-cuboid-scene-cuboids scene)]
+                   [current-nec2c-dielectric-mesh
+                    (nec2c-cuboid-scene-mesh scene)])
+      (thunk)))
+  #t))
+
 (define (clear-model-cuboids)
+  (define had-cuboids? (pair? (current-model-cuboids)))
   (current-model-cuboids '())
   (current-nec2c-dielectric-mesh
    (nec2c-dielectric-mesh-spec 0.5 1000 2.0))
+  (when had-cuboids?
+    (notify-model-event! 'nec2c-cuboids-cleared #f))
   (void))
 
 (register-model-reset-hook! clear-model-cuboids)
@@ -149,6 +170,7 @@
                   (scaled-placement 'add-model-cuboid)
                   (add1 (length cuboids))))
   (current-model-cuboids (append cuboids (list cuboid)))
+  (notify-model-event! 'nec2c-cuboid-added cuboid)
   cuboid)
 
 (define (model-cuboids) (current-model-cuboids))

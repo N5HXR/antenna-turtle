@@ -40,6 +40,9 @@
  ;; intended as surface DSL operations.
  register-model-reset-hook!
  register-wire-clear-hook!
+ register-model-event-hook!
+ notify-model-event!
+ notify-model-context-changed!
  clone-antenna-model
  copy-wire-edge-metadata!
  set-wire-edge-provenance!
@@ -62,12 +65,16 @@
  model-height
  real-ground
  maximum-segment-length
+ maximum-segment-length-setting
  call-with-maximum-segment-length
  call-without-shaking
  maximum-nec2c-patch-length
+ maximum-nec2c-patch-length-setting
  snap-length
+ snap-length-setting
  model-frequency
  mmana-frequency
+ model-wire-diameter
 
  ;; Turtle operations.
  wire-off wire-on call-with-wire call-with-points call-with-scale call-from-here
@@ -350,6 +357,7 @@
 (define current-turtle-event-handler (make-parameter #f))
 (define model-reset-hooks '())
 (define wire-clear-hooks '())
+(define model-event-hooks '())
 
 (define (wire-path-mark-name value)
   (unless (or (symbol? value)
@@ -388,6 +396,27 @@
      'register-wire-clear-hook! "(procedure-arity-includes/c 0)" hook))
   (unless (memq hook wire-clear-hooks)
     (set! wire-clear-hooks (append wire-clear-hooks (list hook))))
+  (void))
+
+;; Backends that mirror the live model subscribe here rather than attempting
+;; to reconstruct authoritative geometry from turtle gestures. A model event
+;; carries a symbolic kind and the newly-created object (or #f for lifecycle
+;; events). Hooks run synchronously, so subscribers must only copy data and
+;; enqueue nonblocking work.
+(define (register-model-event-hook! hook)
+  (unless (and (procedure? hook) (procedure-arity-includes? hook 2))
+    (raise-argument-error
+     'register-model-event-hook! "(procedure-arity-includes/c 2)" hook))
+  (unless (memq hook model-event-hooks)
+    (set! model-event-hooks (append model-event-hooks (list hook))))
+  (void))
+
+(define (notify-model-event! event value)
+  (for ([hook (in-list model-event-hooks)])
+    (hook event value)))
+
+(define (notify-model-context-changed!)
+  (notify-model-event! 'model-context-changed #f)
   (void))
 
 ;; Model settings retain the same zero/one-argument interface as ordinary
@@ -585,6 +614,12 @@
            (maximum-segment-length-override length))
          (maximum-segment-length-override #f))]))
 
+;; Tooling sometimes needs to distinguish a model-authored value from the
+;; wavelength-derived value returned by maximum-segment-length.  Keep that
+;; distinction out of the ordinary modeling API while making it inspectable.
+(define (maximum-segment-length-setting)
+  (maximum-segment-length-override))
+
 (define (call-with-maximum-segment-length length thunk)
   (ensure-positive-real 'with-max-length length "maximum segment length")
   (unless (and (procedure? thunk) (procedure-arity-includes? thunk 0))
@@ -611,6 +646,9 @@
            (maximum-nec2c-patch-length-override length))
          (maximum-nec2c-patch-length-override #f))]))
 
+(define (maximum-nec2c-patch-length-setting)
+  (maximum-nec2c-patch-length-override))
+
 ;; Proximity snapping is deliberately much tighter than solver segmentation:
 ;; it repairs floating-point drift without treating deliberate small gaps as
 ;; junctions. An explicit zero disables proximity snapping while exact points
@@ -629,6 +667,9 @@
         (when (negative? length)
           (raise-argument-error 'snap-length "nonnegative-real?" length))
         (snap-length-override length)])]))
+
+(define (snap-length-setting)
+  (snap-length-override))
 
 ;; Express a physical length as a count of an arbitrary positive unit. This is
 ;; especially useful when a geometry is authored in objective millimetres and
@@ -673,6 +714,7 @@
   (clear-construction-state!
    (turtle-state-base-diameter (current-turtle-state)))
   (for ([hook (in-list wire-clear-hooks)]) (hook))
+  (notify-model-event! 'wires-cleared #f)
   (void))
 
 (define (reset-model!)
@@ -689,6 +731,7 @@
   (maximum-nec2c-patch-length-override #f)
   (snap-length-override #f)
   (model-frequency 141/10)
+  (notify-model-event! 'model-reset #f)
   (void))
 
 (define (validate-model!)
@@ -1061,6 +1104,11 @@
      [base-diameter diameter]))
   (void))
 
+;; Unlike current-wire-diameter, this reports the model declaration before
+;; temporary diameter scaling performed by geometry helpers.
+(define (model-wire-diameter)
+  (turtle-state-base-diameter (current-turtle-state)))
+
 ;; Geometry helpers express both their dimensions and their derived wire
 ;; diameters in the same local coordinate system. `with-scale` changes only
 ;; movement scale, while `scale-all` changes movement and ordinary diameter
@@ -1385,6 +1433,7 @@
      (set-wire-edge-shake-protected!
       new-edge (current-wire-shake-protection))
      (set-antenna-model-edges! m (append edges (list new-edge)))
+     (notify-model-event! 'wire-added new-edge)
      (when (pending-feed-location) (pending-feed-location #f))])
   (values (vertex-point start) (vertex-point end)))
 
@@ -1418,7 +1467,8 @@
     (set-wire-edge-maximum-segment-length! reflected-edge max-length)
     (set-wire-edge-path-marks! reflected-edge path-marks)
     (set-wire-edge-shake-protected! reflected-edge shake-protected?)
-    (set-antenna-model-edges! m (append edges (list reflected-edge))))
+    (set-antenna-model-edges! m (append edges (list reflected-edge)))
+    (notify-model-event! 'wire-added reflected-edge))
   (void))
 
 (define (reflect-point-across-plane point anchor normal)

@@ -4775,3 +4775,49 @@ semantics are clearer for a particular model.
   and rectilinear body boundaries may instead use finite-conductivity
   materials such as copper or aluminum.
 - Ground and height assumptions are deferred to target simulators.
+
+## 21. Live Geometry Stream
+
+The live geometry stream is an opt-in, read-only TCP/NDJSON feed for a passive
+viewer process. All socket work runs behind a bounded queue; model construction
+continues if the viewer is absent, slow, or disconnected. On connection or
+reconnection, the producer sends an authoritative full snapshot before live
+incremental events.
+
+```racket
+(geometry-stream-start! [host "127.0.0.1"]
+                        [port 47177]
+                        #:queue-limit [queue-limit 64]
+                        #:retry-seconds [retry-seconds 1.0])
+(geometry-stream-start-from-environment!)
+(geometry-stream-stop!)
+(geometry-stream-enabled?)
+(geometry-stream-status)
+(geometry-stream-send-snapshot!)
+```
+
+`geometry-stream-start!` replaces any active stream and returns `void` without
+waiting for a receiver. `geometry-stream-stop!` is idempotent.
+`geometry-stream-send-snapshot!` requests a new authoritative snapshot and
+reports an error if streaming is disabled.
+
+`geometry-stream-start-from-environment!` starts only when
+`ANTENNA_TURTLE_GEOMETRY_STREAM` is truthy, returning `#t` when it starts and
+`#f` otherwise. Optional `ANTENNA_TURTLE_GEOMETRY_HOST` and
+`ANTENNA_TURTLE_GEOMETRY_PORT` values override the defaults. The
+`#lang antenna-turtle` module startup calls this form before user geometry, so
+the environment variables provide a source-free opt-in. Values `0`, `false`,
+`no`, `off`, and the empty string disable it.
+
+`geometry-stream-status` returns a hash. While active it contains `enabled`,
+`state`, `host`, `port`, `session`, `sequence`, `generation`, `revision`,
+`dropped`, and `last_error`. A positive `dropped` count means incremental
+records were intentionally discarded to protect the producer; recovery uses
+the current full snapshot. When stopped, the result contains `enabled #f` and
+`state 'stopped`.
+
+The stable external contract is [protocol version 1](GEOMETRY-STREAM-PROTOCOL.md),
+not the producer's private Racket structures. Independent viewer
+implementations can consume the files under
+`protocol-fixtures/geometry-stream-v1` as newline-delimited JSON conformance
+inputs.

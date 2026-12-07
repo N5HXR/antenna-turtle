@@ -11,6 +11,7 @@
  wire-scene-snapshot->antenna-model
  transform-wire-scene-snapshot
  register-model-scene-provider!
+ model-scene-providers
  capture-model-scene
  call-with-model-scene-snapshot
  model-scene-snapshot-ref
@@ -52,6 +53,11 @@
     #:vertex-transform vertex-transform)))
 
 (define providers '())
+
+;; Introspection is deliberately read-only.  Geometry-stream consumers use
+;; this inventory to prove that an active provider is either serialized or
+;; diagnosed instead of silently disappearing from a snapshot.
+(define (model-scene-providers) providers)
 
 (define (provider-procedure who value arity description)
   (unless (and (procedure? value) (procedure-arity-includes? value arity))

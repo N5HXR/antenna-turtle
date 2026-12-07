@@ -26,6 +26,7 @@
          "private/optimization-easy.rkt"
          "private/model-shake.rkt"
          "private/model-shake-view.rkt"
+         "private/geometry-stream.rkt"
          "private/wire-lumped.rkt"
          "private/lumped-element-dsl.rkt"
          "private/wire-network.rkt"
@@ -122,6 +123,7 @@
  (all-from-out "private/optimization-easy.rkt")
  (all-from-out "private/model-shake.rkt")
  (all-from-out "private/model-shake-view.rkt")
+ (all-from-out "private/geometry-stream.rkt")
  (all-from-out "private/wire-lumped.rkt")
  (all-from-out "private/lumped-element-dsl.rkt")
  (all-from-out "private/wire-network.rkt")
@@ -146,6 +148,8 @@
              set-wire-coating! call-with-wire-coating
              model-has-wire-coatings?
              register-model-reset-hook! current-turtle-affine-transform
+             register-model-event-hook! notify-model-event!
+             notify-model-context-changed!
              set-wire-diameter-for-geometry!
              current-turtle-event-handler current-wire-active?
              clone-antenna-model
@@ -210,6 +214,9 @@
     [(_ form ...)
      #'(#%plain-module-begin
         (reset-model!)
+        ;; Environment startup is opt-in and happens before user forms so the
+        ;; viewer sees construction from the first turtle gesture onward.
+        (geometry-stream-start-from-environment!)
         form ...
         (validate-model!)
         (validate-enabled-scenes!))]))
@@ -619,7 +626,11 @@
               [(wire-material) #`(wire-material #,value)]
               [(wire-conductivity) #`(wire-conductivity #,value)]
               [(impedance)     #`(model-impedance #,value)])))))
-  #`(begin #,@forms))
+  #`(begin
+      #,@forms
+      ;; Publish one complete replacement context after the declarative form
+      ;; has applied its settings in dependency order.
+      (notify-model-context-changed!)))
 
 (define-syntax-rule (with-wire body ...)
   (call-with-wire (lambda () body ...)))

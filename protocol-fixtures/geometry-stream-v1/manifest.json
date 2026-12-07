@@ -1,0 +1,21 @@
+{
+  "protocol": "antenna-turtle.geometry",
+  "version": 1,
+  "fixtures": [
+    {
+      "file": "full-scene.ndjson",
+      "types": ["hello", "snapshot.begin", "model.context", "wire.add", "network.add", "solid.add", "snapshot.end"],
+      "complete": true
+    },
+    {
+      "file": "incremental-rebuild.ndjson",
+      "types": ["hello", "snapshot.begin", "model.context", "snapshot.end", "wire.add", "scene.clear", "scene.reset", "model.context"],
+      "complete": true
+    },
+    {
+      "file": "incomplete-provider.ndjson",
+      "types": ["hello", "snapshot.begin", "model.context", "protocol.diagnostic", "snapshot.end"],
+      "complete": false
+    }
+  ]
+}

@@ -269,6 +269,52 @@ wire references cannot survive changed geometry. If an existing file is not
 recognizable, the exporter reports an error without modifying it. Updates are
 written atomically, and the existing LF or CRLF line-ending style is retained.
 
+### 4.2 Watching geometry build in another process
+
+Antenna Turtle can stream a live, read-only description of the model to a
+separate animated viewer. The viewer is passive: it cannot change geometry or
+simulation state. A missing, disconnected, or slow viewer does not delay model
+construction, including rapid optimizer rebuilds.
+
+The simplest workflow requires no changes to a model file. Start the viewer so
+it is listening, then enable streaming for one Racket process:
+
+```sh
+ANTENNA_TURTLE_GEOMETRY_STREAM=1 racket my-antenna.rkt
+```
+
+The default destination is `127.0.0.1:47177`. Override it when needed:
+
+```sh
+ANTENNA_TURTLE_GEOMETRY_STREAM=1 \
+ANTENNA_TURTLE_GEOMETRY_HOST=127.0.0.1 \
+ANTENNA_TURTLE_GEOMETRY_PORT=47179 \
+racket my-antenna.rkt
+```
+
+The switch recognizes `0`, `false`, `no`, and `off` as disabled values. Merely
+installing or importing Antenna Turtle opens no connection. The environment
+startup occurs before the first model form, so a viewer sees the construction
+from its first turtle gesture. Resets and optimizer candidates appear as new
+scene generations.
+
+For protocol debugging, run the deliberately plain receiver in one terminal:
+
+```sh
+racket tools/geometry-stream-trace.rkt --port 47179
+```
+
+Then run [`examples/geometry-stream-environment-demo.rkt`](../examples/geometry-stream-environment-demo.rkt)
+with the environment settings above. The example pauses so the receiver can be
+stopped and restarted; reconnection should produce a complete replacement
+snapshot of the current model.
+
+Programs that need explicit lifecycle control may instead use
+`geometry-stream-start!`, `geometry-stream-stop!`,
+`geometry-stream-status`, and `geometry-stream-send-snapshot!`. See the API
+guide for those forms. The implementation-neutral wire format is documented in
+the [live geometry protocol](GEOMETRY-STREAM-PROTOCOL.md).
+
 ## 5. Turtle Model
 
 ### 5.1 Coordinates

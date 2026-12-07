@@ -455,6 +455,7 @@
   (set-wire-edge-shake-protected! edge #t)
   (current-wire-ports (append ports (list port)))
   (hash-set! (current-wire-port-index) name port)
+  (notify-model-event! 'wire-network-added port)
   port)
 
 ;; Insert a port while constructing one centered `spread` wire.  The caller's
@@ -557,6 +558,7 @@
     (wire-transmission-line name input-port output-port impedance
                             physical-length velocity-factor))
   (current-wire-transmission-lines (append lines (list line)))
+  (notify-model-event! 'wire-network-added line)
   line)
 
 (define (add-y-network-declaration
@@ -584,6 +586,7 @@
   (define network
     (wire-y-network name input-port output-port y11 y12 y22))
   (current-wire-y-networks (append networks (list network)))
+  (notify-model-event! 'wire-network-added network)
   network)
 
 ;; An exact ideal transformer has a singular Y matrix and cannot be written on
@@ -703,4 +706,5 @@
                                    diameter
                                   color))))
   (current-wire-coaxes (append coaxes (list result)))
+  (notify-model-event! 'wire-network-added result)
   result)
