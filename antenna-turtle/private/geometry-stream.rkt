@@ -34,10 +34,10 @@
 (define runtime-lock (make-semaphore 1))
 (define active-runtime #f)
 
-(define (environment-enabled? value)
+(define (environment-disabled? value)
   (and value
-       (not (member (string-downcase value)
-                    '("" "0" "false" "no" "off")))))
+       (member (string-downcase value)
+               '("" "0" "false" "no" "off"))))
 
 (define (environment-port who value)
   (define parsed (and value (string->number value)))
@@ -956,9 +956,9 @@
   (void))
 
 (define (geometry-stream-start-from-environment!)
-  (define enabled (getenv "ANTENNA_TURTLE_GEOMETRY_STREAM"))
+  (define setting (getenv "ANTENNA_TURTLE_GEOMETRY_STREAM"))
   (cond
-    [(environment-enabled? enabled)
+    [(not (environment-disabled? setting))
      (define host
        (or (getenv "ANTENNA_TURTLE_GEOMETRY_HOST")
            default-geometry-stream-host))

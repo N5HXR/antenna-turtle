@@ -1,7 +1,7 @@
 #lang antenna-turtle
 
-;; M6 external-viewer handoff exercise. Streaming is enabled entirely by the
-;; process environment; this model deliberately contains no stream API calls.
+;; M6 external-viewer handoff exercise. Streaming starts automatically; this
+;; model deliberately contains no stream API calls or required environment.
 
 (model title "Environment-enabled live geometry"
        frequency 146

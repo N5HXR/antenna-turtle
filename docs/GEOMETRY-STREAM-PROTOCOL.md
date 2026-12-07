@@ -21,8 +21,9 @@ messages too slowly.
   Antenna Turtle connects.
 - Each message is one UTF-8 JSON value followed by a newline. Coordinates and
   physical dimensions use SI units. Angles use degrees.
-- Streaming is opt-in. Once enabled, connecting, disconnecting, and reconnecting
-  never block or fail model construction.
+- `#lang antenna-turtle` starts streaming automatically. Connecting,
+  disconnecting, and reconnecting never block or fail model construction, and
+  an environment switch provides an explicit opt-out.
 - A bounded producer queue protects the modeling process. Queue overflow marks
   the connection out of sync; the producer discards incremental work and sends
   a full snapshot after reconnecting.
@@ -265,12 +266,13 @@ The intended public surface is small:
 (geometry-stream-send-snapshot!)
 ```
 
-For a `#lang antenna-turtle` model, set
-`ANTENNA_TURTLE_GEOMETRY_STREAM=1` to start before the first user form without
-editing the model. `ANTENNA_TURTLE_GEOMETRY_HOST` and
-`ANTENNA_TURTLE_GEOMETRY_PORT` optionally override `127.0.0.1:47177`. Values
-`0`, `false`, `no`, `off`, and the empty string disable the switch. Merely
-requiring the API from an ordinary Racket module never opens a connection.
+For a `#lang antenna-turtle` model, streaming starts before the first user form
+without editing the model or setting an environment variable.
+`ANTENNA_TURTLE_GEOMETRY_HOST` and `ANTENNA_TURTLE_GEOMETRY_PORT` optionally
+override `127.0.0.1:47177`. Set `ANTENNA_TURTLE_GEOMETRY_STREAM=0` to opt out;
+`false`, `no`, `off`, and the empty string also disable automatic streaming.
+Merely requiring the API from an ordinary Racket module never opens a
+connection.
 
 The checked-in `protocol-fixtures/geometry-stream-v1` directory is the external
 consumer contract in executable-data form. Its manifest names a complete
@@ -296,7 +298,7 @@ For the development acceptance exercise, run
 
 ### M2: resilient producer and full snapshots
 
-- Opt-in public lifecycle API
+- Public lifecycle API with automatic language startup and explicit opt-out
 - Background connection and bounded queue
 - Silent disconnect/reconnect behavior
 - Full wire-scene snapshot on connect
@@ -374,10 +376,10 @@ fixtures without importing Antenna Turtle internals.
 
 For the hands-on exercise, start
 `racket tools/geometry-stream-trace.rkt --port 47179`, then run
-`ANTENNA_TURTLE_GEOMETRY_STREAM=1 ANTENNA_TURTLE_GEOMETRY_PORT=47179 racket
-examples/geometry-stream-environment-demo.rkt`. No streaming call appears in
-the example. Stop and restart the trace receiver while the example waits; the
-new connection must receive the current complete snapshot.
+`ANTENNA_TURTLE_GEOMETRY_PORT=47179 racket
+examples/geometry-stream-environment-demo.rkt`. No streaming call or enable
+switch appears in the example. Stop and restart the trace receiver while the
+example waits; the new connection must receive the current complete snapshot.
 
 Automated handoff checks are split by responsibility:
 

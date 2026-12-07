@@ -214,8 +214,9 @@
     [(_ form ...)
      #'(#%plain-module-begin
         (reset-model!)
-        ;; Environment startup is opt-in and happens before user forms so the
-        ;; viewer sees construction from the first turtle gesture onward.
+        ;; Start the nonblocking local geometry stream before user forms so the
+        ;; viewer sees construction from the first turtle gesture onward. The
+        ;; environment may override the destination or explicitly disable it.
         (geometry-stream-start-from-environment!)
         form ...
         (validate-model!)

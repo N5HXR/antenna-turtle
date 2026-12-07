@@ -85,11 +85,22 @@
   (check-false (geometry-stream-enabled?))
   (check-equal? (hash-ref (geometry-stream-status) 'state) 'stopped))
 
-(test-case "environment startup is explicit and configurable"
+(test-case "automatic startup is configurable and may be disabled"
   (geometry-stream-stop!)
   (parameterize
       ([current-environment-variables
         (environment-variables-copy (current-environment-variables))])
+    (define environment (current-environment-variables))
+    (environment-variables-set!
+     environment #"ANTENNA_TURTLE_GEOMETRY_STREAM" #f)
+    (environment-variables-set!
+     environment #"ANTENNA_TURTLE_GEOMETRY_HOST" #f)
+    (environment-variables-set!
+     environment #"ANTENNA_TURTLE_GEOMETRY_PORT" #f)
+    (check-true (geometry-stream-start-from-environment!))
+    (check-equal? (hash-ref (geometry-stream-status) 'host) "127.0.0.1")
+    (check-equal? (hash-ref (geometry-stream-status) 'port) 47177)
+    (geometry-stream-stop!)
     (putenv "ANTENNA_TURTLE_GEOMETRY_STREAM" "0")
     (check-false (geometry-stream-start-from-environment!))
     (check-false (geometry-stream-enabled?))

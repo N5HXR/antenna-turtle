@@ -276,27 +276,27 @@ separate animated viewer. The viewer is passive: it cannot change geometry or
 simulation state. A missing, disconnected, or slow viewer does not delay model
 construction, including rapid optimizer rebuilds.
 
-The simplest workflow requires no changes to a model file. Start the viewer so
-it is listening, then enable streaming for one Racket process:
+The simplest workflow requires no changes to a model file or its environment.
+Start the viewer so it is listening, then run the model normally:
 
 ```sh
-ANTENNA_TURTLE_GEOMETRY_STREAM=1 racket my-antenna.rkt
+racket my-antenna.rkt
 ```
 
 The default destination is `127.0.0.1:47177`. Override it when needed:
 
 ```sh
-ANTENNA_TURTLE_GEOMETRY_STREAM=1 \
 ANTENNA_TURTLE_GEOMETRY_HOST=127.0.0.1 \
 ANTENNA_TURTLE_GEOMETRY_PORT=47179 \
 racket my-antenna.rkt
 ```
 
-The switch recognizes `0`, `false`, `no`, and `off` as disabled values. Merely
-installing or importing Antenna Turtle opens no connection. The environment
-startup occurs before the first model form, so a viewer sees the construction
-from its first turtle gesture. Resets and optimizer candidates appear as new
-scene generations.
+Set `ANTENNA_TURTLE_GEOMETRY_STREAM=0` to disable automatic streaming; `false`,
+`no`, `off`, and the empty string are also recognized as disabled values.
+Merely installing Antenna Turtle or requiring its library from an ordinary
+Racket module opens no connection. `#lang antenna-turtle` startup occurs before
+the first model form, so a viewer sees construction from its first turtle
+gesture. Resets and optimizer candidates appear as new scene generations.
 
 For protocol debugging, run the deliberately plain receiver in one terminal:
 

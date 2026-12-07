@@ -57,12 +57,15 @@ For a split-screen modeling or optimization session, a passive geometry viewer
 can receive the model as it is built without changing the model source:
 
 ```sh
-ANTENNA_TURTLE_GEOMETRY_STREAM=1 racket examples/geometry-stream-environment-demo.rkt
+racket examples/geometry-stream-environment-demo.rkt
 ```
 
-The viewer listens on `127.0.0.1:47177` by default. Streaming is off unless the
-environment switch is present, and a missing or slow viewer never blocks model
-construction. This repository includes a plain diagnostic receiver at
+The viewer listens on `127.0.0.1:47177` by default. Every `#lang
+antenna-turtle` model tries that local destination automatically; no model code
+or environment setup is required. Set `ANTENNA_TURTLE_GEOMETRY_STREAM=0` to
+disable it, or use the host and port environment variables to override the
+destination. A missing or slow viewer never blocks model construction. This
+repository includes a plain diagnostic receiver at
 `tools/geometry-stream-trace.rkt`; an animated renderer can be developed from
 the protocol document and the checked-in `protocol-fixtures/geometry-stream-v1`
 NDJSON samples without using Racket internals.

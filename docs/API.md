@@ -4778,11 +4778,11 @@ semantics are clearer for a particular model.
 
 ## 21. Live Geometry Stream
 
-The live geometry stream is an opt-in, read-only TCP/NDJSON feed for a passive
-viewer process. All socket work runs behind a bounded queue; model construction
-continues if the viewer is absent, slow, or disconnected. On connection or
-reconnection, the producer sends an authoritative full snapshot before live
-incremental events.
+The live geometry stream is a read-only TCP/NDJSON feed for a passive viewer
+process. A `#lang antenna-turtle` model starts it automatically. All socket work
+runs behind a bounded queue; model construction continues if the viewer is
+absent, slow, or disconnected. On connection or reconnection, the producer
+sends an authoritative full snapshot before live incremental events.
 
 ```racket
 (geometry-stream-start! [host "127.0.0.1"]
@@ -4801,13 +4801,14 @@ waiting for a receiver. `geometry-stream-stop!` is idempotent.
 `geometry-stream-send-snapshot!` requests a new authoritative snapshot and
 reports an error if streaming is disabled.
 
-`geometry-stream-start-from-environment!` starts only when
-`ANTENNA_TURTLE_GEOMETRY_STREAM` is truthy, returning `#t` when it starts and
-`#f` otherwise. Optional `ANTENNA_TURTLE_GEOMETRY_HOST` and
-`ANTENNA_TURTLE_GEOMETRY_PORT` values override the defaults. The
-`#lang antenna-turtle` module startup calls this form before user geometry, so
-the environment variables provide a source-free opt-in. Values `0`, `false`,
-`no`, `off`, and the empty string disable it.
+`geometry-stream-start-from-environment!` starts with the default destination
+when `ANTENNA_TURTLE_GEOMETRY_STREAM` is unset, returning `#t` when it starts
+and `#f` when explicitly disabled. Optional `ANTENNA_TURTLE_GEOMETRY_HOST` and
+`ANTENNA_TURTLE_GEOMETRY_PORT` values override the defaults. The `#lang
+antenna-turtle` module startup calls this form before user geometry. Values
+`0`, `false`, `no`, `off`, and the empty string disable automatic streaming.
+Requiring the library from an ordinary Racket module does not invoke the
+language startup hook and therefore opens no connection by itself.
 
 `geometry-stream-status` returns a hash. While active it contains `enabled`,
 `state`, `host`, `port`, `session`, `sequence`, `generation`, `revision`,
