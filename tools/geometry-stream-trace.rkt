@@ -48,6 +48,50 @@
      (printf "         generation ~a | revision ~a\n"
              (hash-ref payload 'generation)
              (hash-ref payload 'revision))]
+    [(solid.add)
+     (define payload (geometry-stream-message-payload message))
+     (define mesh (hash-ref payload 'mesh))
+     (printf "         ~a | ~a vertices | ~a triangles | ~a surface marks\n"
+             (hash-ref payload 'id)
+             (length (hash-ref mesh 'vertices_m))
+             (length (hash-ref mesh 'triangles))
+             (length (hash-ref payload 'surface_marks)))]
+    [(sheet.add)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         ~a | ~a polygons | thickness ~a m\n"
+             (hash-ref payload 'id)
+             (length (hash-ref payload 'polygons_m))
+             (hash-ref payload 'thickness_m))]
+    [(port.add)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         ~a | gap ~a m | Z0 ~a ohms\n"
+             (hash-ref payload 'id)
+             (hash-ref payload 'gap_m)
+             (hash-ref payload 'impedance_ohms))]
+    [(lumped.add)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         ~a | ~a | R ~a | L ~a | C ~a\n"
+             (hash-ref payload 'id)
+             (hash-ref payload 'topology)
+             (hash-ref payload 'resistance_ohms)
+             (hash-ref payload 'inductance_h)
+             (hash-ref payload 'capacitance_f))]
+    [(source.add)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         ~a | ~a | length ~a m | amplitude ~a\n"
+             (hash-ref payload 'id)
+             (hash-ref payload 'kind)
+             (hash-ref payload 'length_m)
+             (hash-ref payload 'amplitude))]
+    [(mesh-constraint.add)
+     (define payload (geometry-stream-message-payload message))
+     (printf "         ~a | ~a~a | point ~a m\n"
+             (hash-ref payload 'id)
+             (hash-ref payload 'kind)
+             (if (eq? (hash-ref payload 'plane) 'null)
+                 ""
+                 (format " ~a" (hash-ref payload 'plane)))
+             (hash-ref payload 'point_m))]
     [(operation.begin operation.end)
      (define payload (geometry-stream-message-payload message))
      (printf "         ~a | ~a\n"

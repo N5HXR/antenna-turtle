@@ -66,6 +66,10 @@ Partial operations retain the generation and use explicit scope clears:
 - `scene.clear` with scope `solids`
 - `scene.clear` with scope `mesh-constraints`
 
+The `solids` scope owns bodies, sheets/traces, ports, lumped components, and
+impressed sources, matching `clear-bodies`. Mesh constraints have their own
+scope because they may also be cleared independently.
+
 The producer assigns a monotonically increasing scene revision to authoritative
 mutations. Generation and revision will be added to scene payloads during the
 incremental-stream milestone; the envelope itself remains unchanged.
@@ -168,6 +172,42 @@ Manifold, NEC2C, OpenEMS, or a particular renderer:
 Materials are embedded normalized descriptors rather than source-language
 expressions. Solid meshes are sent after world placement, so an independent
 viewer need not reproduce Antenna Turtle's CSG or turtle transforms.
+Triangle indices are zero-based offsets into the accompanying `vertices_m`
+array. Surface marks carry their own world-space indexed meshes.
+
+### Physical-geometry payloads
+
+All points, meshes, polygons, centers, lengths, gaps, widths, depths, and
+thicknesses below are in world-space metres. Direction and normal vectors are
+dimensionless. A `placement_transform` is the captured row-major 3-by-4
+local-to-world affine transform; it is descriptive because transmitted
+geometry has already been placed.
+
+- `solid.add` carries `id`, `name`, normalized `material`, `priority`,
+  `coordinates`, `placement_transform`, `metal_thickness_m`, `form`,
+  `material_source`, and `mesh`. The mesh has `vertices_m` and zero-based
+  `triangles`. Each `surface_marks` entry has a `name` and an independently
+  indexed world-space `mesh`.
+- `sheet.add` carries `id`, `name`, normalized `material`, compatibility
+  `points_m`, `normal`, `priority`, `placement_transform`, `mesh_edges`,
+  `thickness_m`, fill `polygons_m`, authored `boundaries_m`, and optional
+  `trace_width_m`. Fill polygons may be triangles produced while tessellating
+  a concave trace; boundaries preserve the meaningful authored outlines.
+- `port.add` carries `id`, `name`, `impedance_ohms`, `center_m`, `direction`,
+  `transverse_u`, `transverse_v`, `gap_m`, `width_m`, `depth_m`, `priority`,
+  and `placement_transform`.
+- `lumped.add` carries the same center, frame, dimensions, priority, and
+  placement data as a port, plus nullable `resistance_ohms`, `inductance_h`,
+  and `capacitance_f`, its `topology`, and whether terminal `caps` are enabled.
+- `source.add` carries `id`, `name`, `kind`, `center_m`, `direction`, explicit
+  `start_m` and `stop_m`, `length_m`, `amplitude`, and `placement_transform`.
+- `mesh-constraint.add` carries `id`, `kind`, and `point_m`. A plane constraint
+  also carries its axial `plane` and global `normal`; those fields are JSON
+  `null` for a point constraint.
+
+Incremental authoritative payloads additionally carry `generation` and
+`revision`. Snapshot objects inherit those values from `snapshot.begin` and
+need not repeat them.
 
 The supplementary narrative vocabulary includes `operation.begin`,
 `operation.end`, `turtle.move`, `turtle.turn`, `turtle.push`, `turtle.pop`, and
@@ -266,6 +306,14 @@ for the optimizer-like rebuild.
 
 Acceptance: representative OpenEMS geometry is reproduced from the protocol
 with dimensions, placement, materials, and annotations intact.
+
+For the hands-on exercise, start
+`racket tools/geometry-stream-trace.rkt --port 47179`, then run
+`ANTENNA_TURTLE_GEOMETRY_PORT=47179 racket
+examples/geometry-stream-physical-demo.rkt` in another terminal. The trace
+should report a dielectric body mesh, two sheets, a port, a lumped resistor,
+an impressed source, two mesh constraints, then explicit clears for the solid
+and mesh-constraint scopes.
 
 ### M5: remaining simulation objects
 

@@ -148,7 +148,8 @@
              set-wire-coating! call-with-wire-coating
              model-has-wire-coatings?
              register-model-reset-hook! current-turtle-affine-transform
-             register-model-event-hook! notify-model-context-changed!
+             register-model-event-hook! notify-model-event!
+             notify-model-context-changed!
              set-wire-diameter-for-geometry!
              current-turtle-event-handler current-wire-active?
              clone-antenna-model

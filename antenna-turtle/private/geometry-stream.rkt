@@ -3,8 +3,10 @@
 (require racket/async-channel
          racket/list
          racket/tcp
+         (prefix-in m: manifold)
          "core.rkt"
-         "geometry-stream-protocol.rkt")
+         "geometry-stream-protocol.rkt"
+         "solid-core.rkt")
 
 (provide
  geometry-stream-start!
@@ -96,12 +98,159 @@
    'shake_protected (wire-edge-shake-protected? edge)
    'provenance (provenance->jsexpr edge)))
 
+(define (transform->jsexpr transform)
+  (for/list ([row (in-list transform)])
+    (map finite-json-number row)))
+
+(define (manifold-point->jsexpr point)
+  (list (finite-json-number (m:point3-x point))
+        (finite-json-number (m:point3-y point))
+        (finite-json-number (m:point3-z point))))
+
+(define (solid-mesh->jsexpr solid)
+  (define mesh (m:solid->mesh solid))
+  (hasheq
+   'vertices_m
+   (for/list ([point (in-vector (m:mesh-vertices mesh))])
+     (manifold-point->jsexpr point))
+   'triangles
+   (for/list ([triangle (in-vector (m:mesh-triangles mesh))])
+     (list (m:triangle-a triangle)
+           (m:triangle-b triangle)
+           (m:triangle-c triangle)))))
+
+(define (surface-mark->jsexpr mark)
+  (hasheq 'name (name->json (solid-surface-mark-name mark))
+          'mesh (solid-mesh->jsexpr (solid-surface-mark-solid mark))))
+
+(define (solid-body->jsexpr body)
+  (hasheq
+   'id (format "solid:~a" (solid-body-name body))
+   'name (name->json (solid-body-name body))
+   'material (geometry-stream-material->jsexpr (solid-body-material body))
+   'priority (or (solid-body-priority body) 'null)
+   'coordinates (name->json (solid-body-coordinates body))
+   'placement_transform (transform->jsexpr
+                         (solid-body-placement-transform body))
+   'metal_thickness_m (nullable-number (solid-body-metal-thickness body))
+   'form (name->json (solid-body-form body))
+   'material_source (name->json (solid-body-material-source body))
+   'mesh (solid-mesh->jsexpr (solid-body-solid body))
+   'surface_marks (map surface-mark->jsexpr
+                       (solid-body-surface-marks body))))
+
+(define (points->jsexpr points)
+  (map point->jsexpr points))
+
+(define (polygons->jsexpr polygons)
+  (map points->jsexpr polygons))
+
+(define (planar-sheet->jsexpr sheet)
+  (hasheq
+   'id (format "sheet:~a" (planar-sheet-name sheet))
+   'name (name->json (planar-sheet-name sheet))
+   'material (geometry-stream-material->jsexpr
+              (planar-sheet-material sheet))
+   'points_m (points->jsexpr (planar-sheet-points sheet))
+   'normal (point->jsexpr (planar-sheet-normal sheet))
+   'priority (or (planar-sheet-priority sheet) 'null)
+   'placement_transform (transform->jsexpr
+                         (planar-sheet-placement-transform sheet))
+   'mesh_edges (name->json (planar-sheet-mesh-edges sheet))
+   'thickness_m (nullable-number (planar-sheet-thickness sheet))
+   'polygons_m (polygons->jsexpr (planar-sheet-polygons sheet))
+   'boundaries_m (polygons->jsexpr (planar-sheet-boundaries sheet))
+   'trace_width_m (nullable-number (planar-sheet-trace-width sheet))))
+
+(define (lumped-port->jsexpr port)
+  (hasheq
+   'id (format "port:~a" (lumped-port-name port))
+   'name (name->json (lumped-port-name port))
+   'impedance_ohms (finite-json-number (lumped-port-impedance port))
+   'center_m (point->jsexpr (lumped-port-center port))
+   'direction (point->jsexpr (lumped-port-direction port))
+   'transverse_u (point->jsexpr (lumped-port-transverse-u port))
+   'transverse_v (point->jsexpr (lumped-port-transverse-v port))
+   'gap_m (finite-json-number (lumped-port-gap port))
+   'width_m (finite-json-number (lumped-port-width port))
+   'depth_m (finite-json-number (lumped-port-depth port))
+   'priority (or (lumped-port-priority port) 'null)
+   'placement_transform (transform->jsexpr
+                         (lumped-port-placement-transform port))))
+
+(define (lumped-component->jsexpr component)
+  (hasheq
+   'id (format "lumped:~a" (lumped-component-name component))
+   'name (name->json (lumped-component-name component))
+   'resistance_ohms (nullable-number
+                     (lumped-component-resistance component))
+   'inductance_h (nullable-number (lumped-component-inductance component))
+   'capacitance_f (nullable-number (lumped-component-capacitance component))
+   'topology (name->json (lumped-component-topology component))
+   'caps (lumped-component-caps component)
+   'center_m (point->jsexpr (lumped-component-center component))
+   'direction (point->jsexpr (lumped-component-direction component))
+   'transverse_u (point->jsexpr (lumped-component-transverse-u component))
+   'transverse_v (point->jsexpr (lumped-component-transverse-v component))
+   'gap_m (finite-json-number (lumped-component-gap component))
+   'width_m (finite-json-number (lumped-component-width component))
+   'depth_m (finite-json-number (lumped-component-depth component))
+   'priority (or (lumped-component-priority component) 'null)
+   'placement_transform (transform->jsexpr
+                         (lumped-component-placement-transform component))))
+
+(define (impressed-source->jsexpr source)
+  (hasheq
+   'id (format "source:~a" (impressed-source-name source))
+   'name (name->json (impressed-source-name source))
+   'kind (name->json (impressed-source-kind source))
+   'center_m (point->jsexpr (impressed-source-center source))
+   'direction (point->jsexpr (impressed-source-direction source))
+   'start_m (point->jsexpr (impressed-source-start source))
+   'stop_m (point->jsexpr (impressed-source-stop source))
+   'length_m (finite-json-number (impressed-source-length source))
+   'amplitude (finite-json-number (impressed-source-amplitude source))
+   'placement_transform (transform->jsexpr
+                         (impressed-source-placement-transform source))))
+
+(define (mesh-constraint->jsexpr constraint index)
+  (hasheq
+   'id (format "mesh-constraint:~a" index)
+   'kind (name->json (mesh-constraint-kind constraint))
+   'point_m (point->jsexpr (mesh-constraint-point constraint))
+   'plane (name->json (mesh-constraint-plane constraint))
+   'normal (if (mesh-constraint-normal constraint)
+               (point->jsexpr (mesh-constraint-normal constraint))
+               'null)))
+
 (define (capture-snapshot generation revision)
   ;; Convert the live mutable graph completely on the caller's thread. The
   ;; network worker receives only immutable JSON-compatible values.
   (define wire-payloads
     (for/list ([edge (in-list (model-edges))])
       (wire-edge->jsexpr edge)))
+  (define body-payloads (map solid-body->jsexpr (model-bodies)))
+  (define sheet-payloads (map planar-sheet->jsexpr (model-sheets)))
+  (define port-payloads (map lumped-port->jsexpr (model-ports)))
+  (define component-payloads
+    (map lumped-component->jsexpr (model-components)))
+  (define source-payloads
+    (map impressed-source->jsexpr (model-sources)))
+  (define constraint-payloads
+    (for/list ([constraint (in-list (model-mesh-constraints))]
+               [index (in-naturals 1)])
+      (mesh-constraint->jsexpr constraint index)))
+  (define object-counts
+    (hasheq 'wires (length wire-payloads)
+            'solids (length body-payloads)
+            'sheets (length sheet-payloads)
+            'ports (length port-payloads)
+            'lumped (length component-payloads)
+            'sources (length source-payloads)
+            'mesh_constraints (length constraint-payloads)))
+  (define (payload-records type payloads)
+    (for/list ([payload (in-list payloads)])
+      (stream-record type payload)))
   (captured-snapshot
    generation revision
    (append
@@ -110,16 +259,99 @@
       'snapshot.begin
       (hasheq 'generation generation
               'revision revision
-              'object_counts (hasheq 'wires (length wire-payloads))))
+              'object_counts object-counts))
      (stream-record 'model.context (current-model-context-jsexpr)))
-    (for/list ([payload (in-list wire-payloads)])
-      (stream-record 'wire.add payload))
+    (payload-records 'wire.add wire-payloads)
+    (payload-records 'solid.add body-payloads)
+    (payload-records 'sheet.add sheet-payloads)
+    (payload-records 'port.add port-payloads)
+    (payload-records 'lumped.add component-payloads)
+    (payload-records 'source.add source-payloads)
+    (payload-records 'mesh-constraint.add constraint-payloads)
     (list
      (stream-record
       'snapshot.end
       (hasheq 'generation generation
               'revision revision
               'complete #t))))))
+
+(define authoritative-object-types
+  '(wire.add solid.add sheet.add port.add lumped.add source.add
+             mesh-constraint.add))
+
+(define (snapshot-content snapshot)
+  (filter (lambda (record)
+            (not (memq (stream-record-type record)
+                       '(snapshot.begin snapshot.end))))
+          (captured-snapshot-records snapshot)))
+
+(define (content-object-counts content)
+  (define (count type)
+    (for/sum ([record (in-list content)]
+              #:when (eq? type (stream-record-type record)))
+      1))
+  (hasheq 'wires (count 'wire.add)
+          'solids (count 'solid.add)
+          'sheets (count 'sheet.add)
+          'ports (count 'port.add)
+          'lumped (count 'lumped.add)
+          'sources (count 'source.add)
+          'mesh_constraints (count 'mesh-constraint.add)))
+
+(define (content->snapshot generation revision content)
+  (captured-snapshot
+   generation revision
+   (append
+    (list
+     (stream-record
+      'snapshot.begin
+      (hasheq 'generation generation
+              'revision revision
+              'object_counts (content-object-counts content))))
+    content
+    (list
+     (stream-record
+      'snapshot.end
+      (hasheq 'generation generation
+              'revision revision
+              'complete #t))))))
+
+(define (updated-snapshot previous event generation revision records)
+  (cond
+    [(eq? event 'model-reset) (capture-snapshot generation revision)]
+    [else
+     (define content (snapshot-content previous))
+     (define filtered
+       (case event
+         [(wires-cleared)
+          (filter (lambda (record)
+                    (not (eq? 'wire.add (stream-record-type record))))
+                  content)]
+         [(solids-cleared)
+          (filter
+           (lambda (record)
+             (not (memq (stream-record-type record)
+                        '(solid.add sheet.add port.add lumped.add source.add))))
+           content)]
+         [(mesh-constraints-cleared)
+          (filter (lambda (record)
+                    (not (eq? 'mesh-constraint.add
+                              (stream-record-type record))))
+                  content)]
+         [(model-context-changed)
+          (filter (lambda (record)
+                    (not (eq? 'model.context (stream-record-type record))))
+                  content)]
+         [else content]))
+     (define replacement
+       (if (eq? event 'model-context-changed)
+           (cons (first records) filtered)
+           (append filtered
+                   (filter (lambda (record)
+                             (memq (stream-record-type record)
+                                   authoritative-object-types))
+                           records))))
+     (content->snapshot generation revision replacement)]))
 
 (define (fresh-session-id)
   (symbol->string (gensym 'geometry-session-)))
@@ -355,9 +587,6 @@
       (if (eq? event 'model-reset) (add1 old-generation) old-generation))
     (define revision
       (if (eq? event 'model-reset) 0 (add1 old-revision)))
-    ;; Capture a complete recovery image on the modeling thread before the
-    ;; worker can observe the new revision.
-    (define snapshot (capture-snapshot generation revision))
     (define records
       (case event
         [(wire-added)
@@ -373,6 +602,58 @@
            (hasheq 'scope "wires"
                    'generation generation
                    'revision revision)))]
+        [(solid-added)
+         (list
+          (stream-record
+           'solid.add
+           (authoritative-payload
+            (solid-body->jsexpr value) generation revision)))]
+        [(sheet-added)
+         (list
+          (stream-record
+           'sheet.add
+           (authoritative-payload
+            (planar-sheet->jsexpr value) generation revision)))]
+        [(port-added)
+         (list
+          (stream-record
+           'port.add
+           (authoritative-payload
+            (lumped-port->jsexpr value) generation revision)))]
+        [(lumped-added)
+         (list
+          (stream-record
+           'lumped.add
+           (authoritative-payload
+            (lumped-component->jsexpr value) generation revision)))]
+        [(source-added)
+         (list
+          (stream-record
+           'source.add
+           (authoritative-payload
+            (impressed-source->jsexpr value) generation revision)))]
+        [(mesh-constraint-added)
+         (list
+          (stream-record
+           'mesh-constraint.add
+           (authoritative-payload
+            (mesh-constraint->jsexpr
+             value (length (model-mesh-constraints)))
+            generation revision)))]
+        [(solids-cleared)
+         (list
+          (stream-record
+           'scene.clear
+           (hasheq 'scope "solids"
+                   'generation generation
+                   'revision revision)))]
+        [(mesh-constraints-cleared)
+         (list
+          (stream-record
+           'scene.clear
+           (hasheq 'scope "mesh-constraints"
+                   'generation generation
+                   'revision revision)))]
         [(model-reset)
          (list
           (stream-record
@@ -384,6 +665,12 @@
                               (current-model-context-jsexpr)))]
         [else '()]))
     (unless (null? records)
+      ;; Extend the immutable recovery image with only this mutation. Large
+      ;; triangle meshes are serialized once rather than re-triangulating all
+      ;; earlier bodies after every addition.
+      (define snapshot
+        (updated-snapshot (runtime-snapshot-copy runtime)
+                          event generation revision records))
       (runtime-update!
        runtime
        (lambda (current)

@@ -264,6 +264,7 @@
   (define scene (current-solid-scene))
   (set-solid-scene-bodies!
    scene (append (solid-scene-bodies scene) (list body)))
+  (notify-model-event! 'solid-added body)
   body)
 
 (define (add-sheet name material points
@@ -316,6 +317,7 @@
   (define scene (current-solid-scene))
   (set-solid-scene-sheets!
    scene (append (solid-scene-sheets scene) (list sheet)))
+  (notify-model-event! 'sheet-added sheet)
   sheet)
 
 (define (add-sheet/world-polygons name material polygons boundaries normal
@@ -373,6 +375,7 @@
   (define scene (current-solid-scene))
   (set-solid-scene-sheets!
    scene (append (solid-scene-sheets scene) (list sheet)))
+  (notify-model-event! 'sheet-added sheet)
   sheet)
 
 (define direction-components
@@ -469,6 +472,7 @@
      effective-priority placement))
   (set-solid-scene-ports!
    scene (append (solid-scene-ports scene) (list port)))
+  (notify-model-event! 'port-added port)
   port)
 
 (define (impressed-source-start source)
@@ -521,6 +525,7 @@
                       effective-length amplitude placement))
   (set-solid-scene-sources!
    scene (append (solid-scene-sources scene) (list source)))
+  (notify-model-event! 'source-added source)
   source)
 
 (define (add-lumped-element direction
@@ -585,6 +590,7 @@
      effective-priority placement))
   (set-solid-scene-components!
    scene (append (solid-scene-components scene) (list component)))
+  (notify-model-event! 'lumped-added component)
   component)
 
 ;; The backend-neutral lumped-element DSL calls this hook only when transverse
@@ -712,6 +718,7 @@
       (unless (m:solid-closed? marked-solid) (m:solid-close! marked-solid))))
   ;; Ports and sheets are subordinate to the physical bodies they touch.
   (current-solid-scene (solid-scene '() '() '() '() '()))
+  (notify-model-event! 'solids-cleared #f)
   (clear-model-cuboids)
   (clear-mesh-constraints)
   (void))

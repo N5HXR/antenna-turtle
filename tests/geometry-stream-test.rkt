@@ -185,3 +185,102 @@
     (lambda ()
       (geometry-stream-stop!)
       (tcp-close listener))))
+
+(test-case "solid geometry, annotations, and mesh constraints stream live"
+  (reset-model!)
+  (define listener (tcp-listen 0 4 #t "127.0.0.1"))
+  (dynamic-wind
+    (lambda ()
+      (geometry-stream-start!
+       "127.0.0.1" (listener-port listener) #:retry-seconds 0.05))
+    (lambda ()
+      (define connection (accept/timeout listener))
+      (define input (car connection))
+      (define output (cdr connection))
+      (read-through-snapshot input)
+
+      (with-body name block form surface anchor center
+        (mark-surface exterior
+          (cuboid size '(1 2 3))))
+      (define solid-message (last (read-through-type input 'solid.add)))
+      (define solid (geometry-stream-message-payload solid-message))
+      (check-equal? (hash-ref solid 'id) "solid:block")
+      (check-equal? (hash-ref (hash-ref solid 'material) 'kind) "pec")
+      (check-true (pair? (hash-ref (hash-ref solid 'mesh) 'vertices_m)))
+      (check-true (pair? (hash-ref (hash-ref solid 'mesh) 'triangles)))
+      (check-equal? (hash-ref (first (hash-ref solid 'surface_marks)) 'name)
+                    "exterior")
+
+      (sheet rect name ground-plane size '(2 2))
+      (define sheet-message (last (read-through-type input 'sheet.add)))
+      (define sheet-payload
+        (geometry-stream-message-payload sheet-message))
+      (check-equal? (hash-ref sheet-payload 'id) "sheet:ground-plane")
+      (check-equal? (length (hash-ref sheet-payload 'points_m)) 4)
+
+      (port up name input gap 0.1 size '(0.2 0.3))
+      (define port-payload
+        (geometry-stream-message-payload
+         (last (read-through-type input 'port.add))))
+      (check-equal? (hash-ref port-payload 'gap_m) 0.1)
+      (check-equal? (hash-ref port-payload 'direction) '(0 0 1))
+
+      (lumped-element forward name load resistance 50
+                      gap 0.1 size '(0.2 0.3))
+      (define lumped-payload
+        (geometry-stream-message-payload
+         (last (read-through-type input 'lumped.add))))
+      (check-equal? (hash-ref lumped-payload 'resistance_ohms) 50)
+      (check-equal? (hash-ref lumped-payload 'topology) "parallel")
+
+      (electric-dipole-source left name field-source
+                              length 0.25 amplitude 2)
+      (define source-payload
+        (geometry-stream-message-payload
+         (last (read-through-type input 'source.add))))
+      (check-equal? (hash-ref source-payload 'kind) "electric-dipole")
+      (check-equal? (hash-ref source-payload 'length_m) 0.25)
+
+      (mesh-point)
+      (define point-constraint
+        (geometry-stream-message-payload
+         (last (read-through-type input 'mesh-constraint.add))))
+      (check-equal? (hash-ref point-constraint 'kind) "point")
+      (mesh-plane xy)
+      (define plane-constraint
+        (geometry-stream-message-payload
+         (last (read-through-type input 'mesh-constraint.add))))
+      (check-equal? (hash-ref plane-constraint 'plane) "xy")
+      (check-equal? (hash-ref plane-constraint 'normal) '(0 0 1))
+
+      ;; Reconnection proves that the immutable recovery image includes the
+      ;; physical scene, not merely the live incremental path.
+      (close-input-port input)
+      (close-output-port output)
+      (define reconnected (accept/timeout listener))
+      (define second-input (car reconnected))
+      (define second-output (cdr reconnected))
+      (define replacement (read-through-snapshot second-input))
+      (for ([type '(solid.add sheet.add port.add lumped.add source.add)])
+        (check-not-false (message-of-type replacement type)))
+      (check-equal?
+       (length (filter (lambda (message)
+                         (eq? 'mesh-constraint.add
+                              (geometry-stream-message-type message)))
+                       replacement))
+       2)
+
+      (clear-bodies)
+      (define solid-clear
+        (geometry-stream-message-payload
+         (last (read-through-type second-input 'scene.clear))))
+      (check-equal? (hash-ref solid-clear 'scope) "solids")
+      (define mesh-clear
+        (geometry-stream-message-payload
+         (last (read-through-type second-input 'scene.clear))))
+      (check-equal? (hash-ref mesh-clear 'scope) "mesh-constraints")
+      (close-input-port second-input)
+      (close-output-port second-output))
+    (lambda ()
+      (geometry-stream-stop!)
+      (tcp-close listener))))

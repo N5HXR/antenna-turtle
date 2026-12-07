@@ -41,6 +41,7 @@
  register-model-reset-hook!
  register-wire-clear-hook!
  register-model-event-hook!
+ notify-model-event!
  notify-model-context-changed!
  clone-antenna-model
  copy-wire-edge-metadata!

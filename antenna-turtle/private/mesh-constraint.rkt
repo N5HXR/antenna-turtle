@@ -29,6 +29,7 @@
 (define (register-mesh-constraint! constraint)
   (current-mesh-constraints
    (append (current-mesh-constraints) (list constraint)))
+  (notify-model-event! 'mesh-constraint-added constraint)
   constraint)
 
 (define (mesh-point)
@@ -49,6 +50,7 @@
 
 (define (clear-mesh-constraints)
   (current-mesh-constraints '())
+  (notify-model-event! 'mesh-constraints-cleared #f)
   (void))
 
 (register-model-reset-hook! clear-mesh-constraints)
