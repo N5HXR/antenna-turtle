@@ -62,12 +62,16 @@
  model-height
  real-ground
  maximum-segment-length
+ maximum-segment-length-setting
  call-with-maximum-segment-length
  call-without-shaking
  maximum-nec2c-patch-length
+ maximum-nec2c-patch-length-setting
  snap-length
+ snap-length-setting
  model-frequency
  mmana-frequency
+ model-wire-diameter
 
  ;; Turtle operations.
  wire-off wire-on call-with-wire call-with-points call-with-scale call-from-here
@@ -585,6 +589,12 @@
            (maximum-segment-length-override length))
          (maximum-segment-length-override #f))]))
 
+;; Tooling sometimes needs to distinguish a model-authored value from the
+;; wavelength-derived value returned by maximum-segment-length.  Keep that
+;; distinction out of the ordinary modeling API while making it inspectable.
+(define (maximum-segment-length-setting)
+  (maximum-segment-length-override))
+
 (define (call-with-maximum-segment-length length thunk)
   (ensure-positive-real 'with-max-length length "maximum segment length")
   (unless (and (procedure? thunk) (procedure-arity-includes? thunk 0))
@@ -611,6 +621,9 @@
            (maximum-nec2c-patch-length-override length))
          (maximum-nec2c-patch-length-override #f))]))
 
+(define (maximum-nec2c-patch-length-setting)
+  (maximum-nec2c-patch-length-override))
+
 ;; Proximity snapping is deliberately much tighter than solver segmentation:
 ;; it repairs floating-point drift without treating deliberate small gaps as
 ;; junctions. An explicit zero disables proximity snapping while exact points
@@ -629,6 +642,9 @@
         (when (negative? length)
           (raise-argument-error 'snap-length "nonnegative-real?" length))
         (snap-length-override length)])]))
+
+(define (snap-length-setting)
+  (snap-length-override))
 
 ;; Express a physical length as a count of an arbitrary positive unit. This is
 ;; especially useful when a geometry is authored in objective millimetres and
@@ -1060,6 +1076,11 @@
    (struct-copy turtle-state (current-turtle-state)
      [base-diameter diameter]))
   (void))
+
+;; Unlike current-wire-diameter, this reports the model declaration before
+;; temporary diameter scaling performed by geometry helpers.
+(define (model-wire-diameter)
+  (turtle-state-base-diameter (current-turtle-state)))
 
 ;; Geometry helpers express both their dimensions and their derived wire
 ;; diameters in the same local coordinate system. `with-scale` changes only
