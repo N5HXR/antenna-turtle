@@ -359,11 +359,7 @@
             'conductivity_s_per_m
             (exact->inexact (em-material-electric-conductivity material)))))))
 
-(define (feedpoint-sample-report frequency sample reflection return-loss vswr)
-  (define feedpoint
-    (cond
-      [(nec2c-sweep-sample? sample) (nec2c-sweep-sample-feedpoint sample)]
-      [(nec2c-gain-sweep-sample? sample) (nec2c-gain-sweep-sample-feedpoint sample)]))
+(define (feedpoint-sample-report frequency feedpoint reflection return-loss vswr)
   (hash 'port (format "~a" (nec2c-feedpoint-sample-feed-name feedpoint))
         'frequency_mhz (json-real frequency)
         's11_db (json-real (- return-loss))
@@ -378,7 +374,7 @@
                 [sample (in-list (nec2c-sweep-frequency-feed-samples frequency))])
       (feedpoint-sample-report
        (nec2c-sweep-frequency-frequency-mhz frequency)
-       sample
+       (nec2c-sweep-sample-feedpoint sample)
        (nec2c-sweep-sample-reflection-coefficient sample)
        (nec2c-sweep-sample-return-loss-db sample)
        (nec2c-sweep-sample-vswr sample))))
@@ -391,13 +387,23 @@
 (define (gain-sweep-measurements result)
   (define reference (nec2c-gain-sweep-result-reference-impedance result))
   (define samples
-    (for/list ([sample (in-list (nec2c-gain-sweep-result-samples result))])
+    (for*/list ([sample (in-list (nec2c-gain-sweep-result-samples result))]
+                [active-feed
+                 (in-list
+                  (or (nec2c-gain-sweep-sample-active-feeds sample)
+                      (list
+                       (nec2c-active-feed
+                        (nec2c-gain-sweep-sample-feedpoint sample)
+                        (nec2c-gain-sweep-sample-reflection-coefficient sample)
+                        (nec2c-gain-sweep-sample-return-loss-db sample)
+                        (nec2c-gain-sweep-sample-vswr sample)
+                        #f))))])
       (feedpoint-sample-report
        (nec2c-gain-sweep-sample-frequency-mhz sample)
-       sample
-       (nec2c-gain-sweep-sample-reflection-coefficient sample)
-       (nec2c-gain-sweep-sample-return-loss-db sample)
-       (nec2c-gain-sweep-sample-vswr sample))))
+       (nec2c-active-feed-feedpoint active-feed)
+       (nec2c-active-feed-reflection-coefficient active-feed)
+       (nec2c-active-feed-return-loss-db active-feed)
+       (nec2c-active-feed-vswr active-feed))))
   (define names (remove-duplicates (map (lambda (sample) (hash-ref sample 'port)) samples)))
   (hash 'ports (for/list ([name (in-list names)])
                  (hash 'name name 'reference_impedance_ohms reference))

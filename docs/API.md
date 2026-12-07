@@ -3926,13 +3926,19 @@ require retained solver artifacts or the optional Manifold package.
 ```
 
 Runs one inclusive multi-frequency NEC2C analysis and returns a
-`nec2c-gain-sweep-result`. The initial implementation requires exactly one
-feed so that mismatch and realized gain are unambiguous. Each
-`nec2c-gain-sweep-sample` retains the feedpoint measurement, reflection
-coefficient, return loss, VSWR, complete `nec2c-pattern-grid`, maximum gain and
-its `(azimuth elevation)` direction, maximum horizon gain, and both gains after
-reference-impedance mismatch loss. Realized values use
-`10 log10(1 - |Gamma|^2)` relative to `model-impedance`.
+`nec2c-gain-sweep-result`. Any number of simultaneous feeds may contribute to
+the combined phased radiation pattern. Each `nec2c-gain-sweep-sample` retains
+all active-feed measurements, the complete `nec2c-pattern-grid`, maximum gain
+and its `(azimuth elevation)` direction, maximum horizon gain, and both gains
+after reference-impedance mismatch loss.
+
+For one feed, realized values use `10 log10(1 - |Gamma|^2)` relative to
+`model-impedance`. For multiple feeds, the mismatch efficiency is total
+accepted source power divided by total incident power-wave power across all
+feeds. The sample's legacy singular feedpoint, reflection, return-loss, and
+VSWR fields describe the worst-matched active feed; `active-feeds` retains the
+individual values. Consequently easy optimizer `return-loss` requirements are
+conservative for arrays without requiring extra source-code machinery.
 
 ```racket
 (define performance
@@ -3946,8 +3952,8 @@ reference-impedance mismatch loss. Realized values use
 
 The result also implements the ordinary network measurement interface, so
 `impedance-at`, `s11-db-at`, `return-loss-at`, `vswr-at`, and all four network
-plots can consume it directly. Scalar gain queries optionally interpolate in
-linear power:
+plots can consume it directly. Select a `#:port` when the result has multiple
+feeds. Scalar gain queries optionally interpolate in linear power:
 
 ```racket
 (maximum-gain-at-frequency result frequency
@@ -4131,10 +4137,10 @@ reports frequency plus VSWR, S11, resistance, or reactance as appropriate.
 Radiation-cut status text reports angle and raw component gain in dBi.
 
 The gain sweep overlays maximum gain, mismatch-adjusted realized maximum gain,
-realized maximum horizon gain, and S11 on their common dB scale. Its data tip
-also reports maximum-lobe direction, unmatched horizon gain, impedance, and
-VSWR. This distinguishes a well-matched mode from one whose strongest lobe has
-moved away from the horizon.
+realized maximum horizon gain, and the worst active reflection on their common
+dB scale. Its data tip also reports maximum-lobe direction, unmatched horizon
+gain, and the worst-matched feed's impedance and VSWR. This distinguishes a
+well-matched mode from one whose strongest lobe has moved away from the horizon.
 
 For a native NEC2C sweep with simultaneous equal-voltage feeds,
 `show-vswr-sweep`, `show-return-loss-sweep`, and `show-smith-chart` accept
@@ -4488,10 +4494,14 @@ lifecycle calls.
                radiation-efficiency mismatch-efficiency realized-efficiency
                gain-integral-sr sampled-solid-angle-sr angular-resolution-deg
                notes)
+(nec2c-active-feed feedpoint reflection-coefficient return-loss-db vswr
+                   incident-power)
 (nec2c-gain-sweep-sample frequency-mhz feedpoint reflection-coefficient
                          return-loss-db vswr pattern maximum-gain-db
                          realized-maximum-gain-db maximum-gain-direction
-                         horizon-gain-db realized-horizon-gain-db)
+                         horizon-gain-db realized-horizon-gain-db
+                         [active-feeds #:auto]
+                         [mismatch-efficiency #:auto])
 (nec2c-gain-sweep-result run reference-impedance samples)
 ```
 

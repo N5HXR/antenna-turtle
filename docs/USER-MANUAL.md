@@ -1746,9 +1746,13 @@ cuboid; manual mode remains available for expert and multi-volume work.
 `nec2c-gain-sweep` evaluates impedance and a complete spherical pattern at
 every requested frequency in one NEC2C run. Its graph overlays maximum gain,
 maximum gain after mismatch loss, realized maximum gain on the horizon, and
-S11. The distinction catches higher-frequency modes whose absolute peak looks
+the worst active source reflection. Multiple phased feeds are evaluated
+together as one array pattern; realized gain uses aggregate accepted versus
+incident source power, while the default match value is the worst active feed.
+The distinction catches higher-frequency modes whose absolute peak looks
 strong but has split away from useful horizontal coverage. A right-button
-data tip reports the peak direction, horizon gain, impedance, and VSWR.
+data tip reports the peak direction, horizon gain, worst-feed impedance, and
+VSWR.
 
 The same result supports the ordinary measurement functions and retains each
 complete pattern grid:

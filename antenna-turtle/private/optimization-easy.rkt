@@ -76,6 +76,7 @@
      frequency frequency #:steps 1
      #:theta-step theta-step #:phi-step phi-step))
   (define pattern (radiation-pattern-at-frequency result frequency))
+  (define summary (first (nec2c-gain-sweep-result-samples result)))
   (measurements
    (metric 'gain (maximum-gain-at-frequency result frequency) #:units 'dBi)
    (metric 'realized-gain
@@ -83,8 +84,13 @@
            #:units 'dBi)
    (metric 'front-to-back (front-to-back-ratio pattern) #:units 'dB)
    (metric 'front-to-side (front-to-side-ratio pattern) #:units 'dB)
-   (metric 'return-loss (return-loss-at result frequency) #:units 'dB)
-   (metric 'vswr (vswr-at result frequency))
+   ;; A gain sweep's summary match is the worst active feed.  For a single
+   ;; feed this is exactly the traditional S11 value; for an array it makes
+   ;; easy-mode constraints conservative without requiring a port selector.
+   (metric 'return-loss
+           (nec2c-gain-sweep-sample-return-loss-db summary)
+           #:units 'dB)
+   (metric 'vswr (nec2c-gain-sweep-sample-vswr summary))
    (attachment 'result result)
    (attachment 'pattern pattern)))
 

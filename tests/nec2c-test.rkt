@@ -483,16 +483,39 @@ REPORT
      (plot-bitmap (gain-sweep-renderers result)
                   #:width 240 #:height 160)))
 
-  (test-case "NEC2C gain sweep rejects ambiguous multiple-feed excitation"
+  (test-case "NEC2C gain sweep combines phased multiple-feed excitation"
     (reset-model!)
     (model frequency 299.792458 max-length 0.024)
-    (wire-on)
-    (spread forward 0.5 feed (center "X" 1 0))
-    (spread left 0.5 feed (center "Y" 1 0))
-    (check-exn #rx"exactly one feed"
-               (lambda ()
-                 (nec2c-gain-sweep 295 305 #:steps 3
-                                    #:theta-step 90 #:phi-step 90)))))
+    (with-wire (spread forward 0.5 feed (center "X" 1 0)))
+    (move up 0.05)
+    (with-wire (spread left 0.5 feed (center "Y" 1 90)))
+    (nec2c-executable integration-executable)
+    (define result
+      (nec2c-gain-sweep 300 300 #:steps 1
+                        #:theta-step 90 #:phi-step 90))
+    (define sample (first (nec2c-gain-sweep-result-samples result)))
+    (define active-feeds (nec2c-gain-sweep-sample-active-feeds sample))
+    (check-equal? (length active-feeds) 2)
+    (check-equal? (measurement-frequencies result) '(300.0))
+    (check-equal? (measurement-ports result) '("X" "Y"))
+    (check-true (complex? (impedance-at result 300 #:port "X")))
+    (check-true (complex? (impedance-at result 300 #:port "Y")))
+    (check-= (nec2c-gain-sweep-sample-return-loss-db sample)
+             (apply min (map nec2c-active-feed-return-loss-db active-feeds))
+             1e-10)
+    (check-true
+     (<= 0.0 (nec2c-gain-sweep-sample-mismatch-efficiency sample) 1.0))
+    (check-true
+     (<= (nec2c-gain-sweep-sample-realized-maximum-gain-db sample)
+         (nec2c-gain-sweep-sample-maximum-gain-db sample)))
+    ;; This is the path used by the easy optimizer; it must not require any
+    ;; array-specific measurement boilerplate.
+    (define easy-measurements
+      (nec2c-metrics 300 #:theta-step 90 #:phi-step 90))
+    (check-true (real? (metric-value easy-measurements 'realized-gain)))
+    (check-= (metric-value easy-measurements 'return-loss)
+             (apply min (map nec2c-active-feed-return-loss-db active-feeds))
+             1e-4)))
 
 (when integration-executable
   (test-case "NEC2C analysis decorates but does not modify an explicit export"

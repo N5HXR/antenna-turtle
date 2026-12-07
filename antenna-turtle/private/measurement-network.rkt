@@ -462,10 +462,9 @@
       (map nec2c-feedpoint-sample-frequency-mhz
            (nec2c-impedance-result-samples result)))]
     [(nec2c-gain-sweep-result? result)
-     (list
-      (nec2c-feedpoint-sample-feed-name
-       (nec2c-gain-sweep-sample-feedpoint
-        (first (nec2c-gain-sweep-result-samples result)))))]
+     (unique-sorted
+      (map nec2c-gain-sweep-sample-frequency-mhz
+           (nec2c-gain-sweep-result-samples result)))]
     [(openems-predicate? 'openems-multiport-result? result)
      (unique-sorted
       (map (lambda (sample)

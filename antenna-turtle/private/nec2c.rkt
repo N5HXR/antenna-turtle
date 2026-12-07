@@ -80,6 +80,7 @@
  (struct-out nec2c-near-field-sample)
  (struct-out nec2c-near-field-section)
  (struct-out nec2c-near-field-result)
+ (struct-out nec2c-active-feed)
  (struct-out nec2c-gain-sweep-sample)
  (struct-out nec2c-gain-sweep-result)
  (struct-out parsed-nec2c-feed)
@@ -200,10 +201,17 @@
 ;; frequency.  Besides supporting the summary curves, that lets callers open
 ;; an interesting frequency in the ordinary 3-D pattern viewers without
 ;; rerunning NEC2C.
+(struct nec2c-active-feed
+  (feedpoint reflection-coefficient return-loss-db vswr incident-power)
+  #:transparent)
+
 (struct nec2c-gain-sweep-sample
   (frequency-mhz feedpoint reflection-coefficient return-loss-db vswr
    pattern maximum-gain-db realized-maximum-gain-db maximum-gain-direction
-   horizon-gain-db realized-horizon-gain-db)
+   horizon-gain-db realized-horizon-gain-db
+   [active-feeds #:auto #:mutable]
+   [mismatch-efficiency #:auto #:mutable])
+  #:auto-value #f
   #:transparent)
 
 (struct nec2c-gain-sweep-result
@@ -299,15 +307,25 @@
    'nec2c
    (nec2c-gain-sweep-result-run result)
    (nec2c-gain-sweep-result-reference-impedance result)
-   (for/list ([sample (in-list (nec2c-gain-sweep-result-samples result))])
-     (define feedpoint (nec2c-gain-sweep-sample-feedpoint sample))
+   (for*/list ([sample (in-list (nec2c-gain-sweep-result-samples result))]
+               [active-feed
+                (in-list
+                 (or (nec2c-gain-sweep-sample-active-feeds sample)
+                     (list
+                      (nec2c-active-feed
+                       (nec2c-gain-sweep-sample-feedpoint sample)
+                       (nec2c-gain-sweep-sample-reflection-coefficient sample)
+                       (nec2c-gain-sweep-sample-return-loss-db sample)
+                       (nec2c-gain-sweep-sample-vswr sample)
+                       #f))))])
+     (define feedpoint (nec2c-active-feed-feedpoint active-feed))
      (network-sample
       (nec2c-feedpoint-sample-feed-name feedpoint)
       (nec2c-gain-sweep-sample-frequency-mhz sample)
-      (nec2c-gain-sweep-sample-reflection-coefficient sample)
+      (nec2c-active-feed-reflection-coefficient active-feed)
       (nec2c-feedpoint-sample-impedance feedpoint)
-      (- (nec2c-gain-sweep-sample-return-loss-db sample))
-      (nec2c-gain-sweep-sample-vswr sample)))))
+      (- (nec2c-active-feed-return-loss-db active-feed))
+      (nec2c-active-feed-vswr active-feed)))))
 
 (define nec2c-executable
   (make-parameter
@@ -2347,12 +2365,52 @@
        (requested-near-field-section-fields request))))
   (nec2c-near-field-result run frequency sections (enrich-diagnostics report frequency)))
 
-(define (mismatch-loss-db reflection-coefficient)
-  (define accepted-fraction
-    (- 1.0 (sqr (magnitude reflection-coefficient))))
+(define (mismatch-loss-db accepted-fraction)
   (if (positive? accepted-fraction)
       (* 10.0 (/ (log accepted-fraction) (log 10.0)))
       -inf.0))
+
+(define (feed-incident-power feedpoint reference)
+  ;; NEC reports source voltage and current phasors using peak amplitudes.
+  ;; The forward power wave at a real reference impedance is therefore
+  ;; |V + Z0 I|^2 / (8 Z0).
+  (/ (sqr
+      (magnitude
+       (+ (nec2c-feedpoint-sample-voltage feedpoint)
+          (* reference (nec2c-feedpoint-sample-current feedpoint)))))
+     (* 8.0 reference)))
+
+(define (active-feed-metrics feedpoint reference)
+  (define-values (reflection return-loss vswr)
+    (reflection-metrics
+     (nec2c-feedpoint-sample-impedance feedpoint) reference))
+  (nec2c-active-feed
+   feedpoint reflection return-loss vswr
+   (feed-incident-power feedpoint reference)))
+
+(define (active-feed-mismatch-efficiency active-feeds)
+  (cond
+    ;; Preserve the original single-feed calculation exactly.
+    [(and (pair? active-feeds) (null? (rest active-feeds)))
+     (max 0.0
+          (- 1.0
+             (sqr
+              (magnitude
+               (nec2c-active-feed-reflection-coefficient
+                (first active-feeds))))))]
+    [else
+     (define incident
+       (for/sum ([active-feed (in-list active-feeds)])
+         (nec2c-active-feed-incident-power active-feed)))
+     (define accepted
+       (for/sum ([active-feed (in-list active-feeds)])
+         (nec2c-feedpoint-sample-input-power
+          (nec2c-active-feed-feedpoint active-feed))))
+     (if (positive? incident)
+         ;; Roundoff in NEC's printed values can put the ratio infinitesimally
+         ;; outside the physical interval.
+         (max 0.0 (min 1.0 (/ accepted incident)))
+         0.0)]))
 
 (define (available-total-gain-samples samples)
   (filter
@@ -2360,7 +2418,7 @@
      (real? (nec2c-pattern-sample-total-gain-db sample)))
    samples))
 
-(define (summarize-pattern who pattern reflection-coefficient)
+(define (summarize-pattern who pattern mismatch-efficiency)
   (define available
     (available-total-gain-samples (nec2c-pattern-grid-samples pattern)))
   (when (null? available)
@@ -2387,7 +2445,7 @@
     (nec2c-pattern-sample-total-gain-db maximum-sample))
   (define horizon-gain
     (nec2c-pattern-sample-total-gain-db horizon-sample))
-  (define mismatch-loss (mismatch-loss-db reflection-coefficient))
+  (define mismatch-loss (mismatch-loss-db mismatch-efficiency))
   (values maximum-gain
           (+ maximum-gain mismatch-loss)
           (list (normalize-degrees
@@ -2412,10 +2470,10 @@
          #:timeout [timeout #f])
   (define who 'nec2c-gain-sweep)
   (define feed-count (length (feed-edges)))
-  (unless (= feed-count 1)
+  (when (zero? feed-count)
     (raise-arguments-error
      who
-     "maximum and realized gain sweeps currently require exactly one feed"
+     "maximum and realized gain sweeps require at least one feed"
      "feeds" feed-count))
   (define-values (count increment)
     (sweep-count-and-increment who start stop steps step))
@@ -2440,9 +2498,9 @@
      (lambda (report)
        (define feed-rows (parsed-nec2c-report-feeds report))
        (define pattern-rows (parsed-nec2c-report-patterns report))
-       (unless (= (length feed-rows) count)
+       (unless (= (length feed-rows) (* count feed-count))
          (error who "expected ~a feed measurements but parsed ~a"
-                count (length feed-rows)))
+                (* count feed-count) (length feed-rows)))
        (unless (= (length pattern-rows) (* count angular-count))
          (error who "expected ~a pattern samples but parsed ~a"
                 (* count angular-count) (length pattern-rows))))))
@@ -2450,8 +2508,23 @@
   (define patterns (map enrich-pattern (parsed-nec2c-report-patterns report)))
   (define reference (model-impedance))
   (define samples
-    (for/list ([feedpoint (in-list feedpoints)])
-      (define frequency (nec2c-feedpoint-sample-frequency-mhz feedpoint))
+    (for/list ([index (in-range count)])
+      (define target-frequency (+ start (* index increment)))
+      (define frequency-feedpoints
+        (filter
+         (lambda (feedpoint)
+           (approximately=?
+            target-frequency (nec2c-feedpoint-sample-frequency-mhz feedpoint)))
+         feedpoints))
+      (unless (= (length frequency-feedpoints) feed-count)
+        (error who
+               "frequency ~a MHz has ~a feed measurements; expected ~a"
+               target-frequency (length frequency-feedpoints) feed-count))
+      ;; Retain the solver's parsed frequency representation, as the other NEC
+      ;; result types do, rather than the caller's possibly exact endpoint.
+      (define frequency
+        (nec2c-feedpoint-sample-frequency-mhz
+         (first frequency-feedpoints)))
       (define frequency-patterns
         (filter
          (lambda (sample)
@@ -2464,15 +2537,34 @@
                frequency (length frequency-patterns) angular-count))
       (define pattern
         (nec2c-pattern-grid run theta-values phi-values frequency-patterns))
-      (define-values (reflection return-loss vswr)
-        (reflection-metrics
-         (nec2c-feedpoint-sample-impedance feedpoint) reference))
+      (define active-feeds
+        (map (lambda (feedpoint)
+               (active-feed-metrics feedpoint reference))
+             frequency-feedpoints))
+      ;; The legacy singular fields denote the worst active match.  That keeps
+      ;; single-feed callers unchanged and gives conservative default match
+      ;; constraints for arrays.
+      (define worst-active-feed
+        (argmin nec2c-active-feed-return-loss-db active-feeds))
+      (define feedpoint (nec2c-active-feed-feedpoint worst-active-feed))
+      (define reflection
+        (nec2c-active-feed-reflection-coefficient worst-active-feed))
+      (define return-loss
+        (nec2c-active-feed-return-loss-db worst-active-feed))
+      (define vswr (nec2c-active-feed-vswr worst-active-feed))
+      (define mismatch-efficiency
+        (active-feed-mismatch-efficiency active-feeds))
       (define-values
         (maximum-gain realized-maximum-gain maximum-direction
                       horizon-gain realized-horizon-gain)
-        (summarize-pattern who pattern reflection))
-      (nec2c-gain-sweep-sample
-       frequency feedpoint reflection return-loss vswr pattern
-       maximum-gain realized-maximum-gain maximum-direction
-       horizon-gain realized-horizon-gain)))
+        (summarize-pattern who pattern mismatch-efficiency))
+      (define sample
+        (nec2c-gain-sweep-sample
+         frequency feedpoint reflection return-loss vswr pattern
+         maximum-gain realized-maximum-gain maximum-direction
+         horizon-gain realized-horizon-gain))
+      (set-nec2c-gain-sweep-sample-active-feeds! sample active-feeds)
+      (set-nec2c-gain-sweep-sample-mismatch-efficiency!
+       sample mismatch-efficiency)
+      sample))
   (nec2c-gain-sweep-result run reference samples))

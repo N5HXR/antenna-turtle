@@ -268,7 +268,7 @@
    (list "realized horizon gain"
          nec2c-gain-sweep-sample-realized-horizon-gain-db
          "darkorange" 'long-dash)
-   (list "S11"
+   (list "worst active S"
          (lambda (sample)
            (- (nec2c-gain-sweep-sample-return-loss-db sample)))
          "firebrick" 'dot)))
