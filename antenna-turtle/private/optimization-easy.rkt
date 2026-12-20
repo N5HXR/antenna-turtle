@@ -37,6 +37,7 @@
    'realized-gain   (metric-rule 'maximize 'at-least 0.5)
    'front-to-back   (metric-rule 'maximize 'at-least 2.0)
    'front-to-side   (metric-rule 'maximize 'at-least 2.0)
+   'circularity     (metric-rule 'maximize 'at-least 0.05)
    'return-loss     (metric-rule 'maximize 'at-least 2.0)
    'vswr            (metric-rule 'minimize 'at-most 0.25)))
 
@@ -70,13 +71,21 @@
 
 (define (nec2c-metrics frequency
                        #:theta-step [theta-step 5]
-                       #:phi-step [phi-step 5])
+                       #:phi-step [phi-step 5]
+                       #:timeout [timeout 30])
   (define result
     (nec2c-gain-sweep
      frequency frequency #:steps 1
-     #:theta-step theta-step #:phi-step phi-step))
+     #:theta-step theta-step #:phi-step phi-step
+     #:timeout timeout))
   (define pattern (radiation-pattern-at-frequency result frequency))
   (define summary (first (nec2c-gain-sweep-result-samples result)))
+  (define peak-direction (maximum-gain-direction pattern))
+  (define peak-circularity
+    (circularity-at pattern
+                    #:azimuth (first peak-direction)
+                    #:elevation (second peak-direction)
+                    #:interpolate? #f))
   (measurements
    (metric 'gain (maximum-gain-at-frequency result frequency) #:units 'dBi)
    (metric 'realized-gain
@@ -84,6 +93,13 @@
            #:units 'dBi)
    (metric 'front-to-back (front-to-back-ratio pattern) #:units 'dB)
    (metric 'front-to-side (front-to-side-ratio pattern) #:units 'dB)
+   (if peak-circularity
+       (metric 'circularity peak-circularity
+               #:description
+               "absolute signed circularity at maximum-gain direction")
+       (metric-unavailable
+        'circularity
+        #:reason "polarization is undefined at maximum-gain direction"))
    ;; A gain sweep's summary match is the worst active feed.  For a single
    ;; feed this is exactly the traditional S11 value; for an array it makes
    ;; easy-mode constraints conservative without requiring a port selector.
@@ -297,6 +313,44 @@
      (format "~a=~a" (car entry) (compact-value (cdr entry))))
    " "))
 
+(define (constraint-margin component)
+  (define observed (fitness-component-observed component))
+  (define target (fitness-component-target component))
+  (and (real? observed)
+       (case (fitness-component-relation component)
+         [(at-least) (- observed target)]
+         [(at-most) (- target observed)])))
+
+(define (constraint-relation-label relation)
+  (case relation
+    [(at-least) ">="]
+    [(at-most) "<="]
+    [else (format "~a" relation)]))
+
+(define (candidate-boundary-notices space candidate
+                                    #:fraction [fraction 0.02])
+  (append*
+   (for/list ([parameter (in-list (parameter-space-parameters space))])
+     (case (parameter-kind parameter)
+       [(continuous integer)
+        (define domain (parameter-domain parameter))
+        (define low (car domain))
+        (define high (cdr domain))
+        (define span (- high low))
+        (define value (candidate-ref candidate (parameter-name parameter)))
+        (cond
+          [(or (zero? span) (not (real? value))) '()]
+          [(<= (/ (- value low) span) fraction)
+           (list (format "~a is near its minimum ~a (selected ~a)"
+                         (parameter-name parameter)
+                         (compact-value low) (compact-value value)))]
+          [(<= (/ (- high value) span) fraction)
+           (list (format "~a is near its maximum ~a (selected ~a)"
+                         (parameter-name parameter)
+                         (compact-value high) (compact-value value)))]
+          [else '()])]
+       [else '()]))))
+
 (define (final-cohort experiment)
   (findf
    (lambda (cohort)
@@ -353,7 +407,7 @@
      name space
      #:metadata
      (hasheq 'easy-optimization plan 'easy-fitness-policy policy)))
-  (define completed 0)
+  (define attempted 0)
   (define total-limit (hash-ref plan 'maximum-total-trials))
   (define use-color?
     (optimization-color-output? color-mode (current-output-port)))
@@ -363,17 +417,35 @@
       (displayln
        (if use-color? (colorize-optimization-output line) line))
       (flush-output)))
+  (define (log-fragment format-string . arguments)
+    (unless silent?
+      (define fragment (apply format format-string arguments))
+      (display
+       (if use-color? (colorize-optimization-output fragment) fragment))
+      (flush-output)))
   (define (apply-candidate candidate)
     (clear-easy-model!)
     (apply-body candidate))
   (define (measure-candidate candidate)
-    (define result (measure-body candidate))
-    (set! completed (add1 completed))
-    (logf "[optimization ~a/~a] ~a -> ~a"
-          completed total-limit
-          (named-values (candidate->alist candidate))
-          (named-values (measurements->alist result)))
-    result)
+    (set! attempted (add1 attempted))
+    ;; Print and flush the candidate before entering a potentially expensive
+    ;; external solver.  If a solver stalls, the user can identify the exact
+    ;; geometry that is in flight rather than seeing only the previous trial.
+    (log-fragment "[optimization ~a/~a] ~a"
+                  attempted total-limit
+                  (named-values (candidate->alist candidate)))
+    (with-handlers
+        ([exn:break?
+          (lambda (failure)
+            (logf " -> interrupted")
+            (raise failure))]
+         [exn:fail?
+          (lambda (failure)
+            (logf " -> failed: ~a" (exn-message failure))
+            (raise failure))])
+      (define result (measure-body candidate))
+      (logf " -> ~a" (named-values (measurements->alist result)))
+      result))
   (logf "Automatic optimization plan")
   (logf "  effective dimensions: ~a"
         (compact-value (hash-ref plan 'effective-dimensions)))
@@ -488,12 +560,72 @@
              'refinement-trials (length all-refinement-trials))))
   (define winner (cohort-best final policy))
   (if winner
-      (begin
-        (logf "Selected candidate after ~a simulations: ~a -> ~a"
+      (let* ([winner-score (score-trial policy winner)]
+             [succeeded
+              (filter (lambda (trial) (eq? (trial-status trial) 'succeeded))
+                      final-trials)]
+             [feasible-count
+              (count (lambda (trial)
+                       (fitness-score-feasible? (score-trial policy trial)))
+                     succeeded)]
+             [boundary-notices
+              (candidate-boundary-notices space (trial-candidate winner))]
+             [failed
+              (for/list ([component
+                          (in-list (fitness-score-components winner-score))]
+                         #:when (and (eq? (fitness-component-kind component)
+                                         'hard-constraint)
+                                     (positive?
+                                      (fitness-component-violation component))))
+                (format "~a" (fitness-component-metric component)))])
+        (logf "~a after ~a simulations: ~a -> ~a"
+              (if (fitness-score-feasible? winner-score)
+                  "Selected feasible candidate"
+                  "No feasible candidate; selected least-violating candidate")
               (length final-trials)
               (named-values (candidate->alist (trial-candidate winner)))
               (named-values
                (measurements->alist (trial-measurements winner))))
+        (logf "Optimization interpretation")
+        (if (fitness-score-feasible? winner-score)
+            (logf "  FEASIBLE: ~a of ~a successful trials satisfied every requirement."
+                  feasible-count (length succeeded))
+            (begin
+              (logf "  INFEASIBLE: none of ~a successful trials satisfied every requirement."
+                    (length succeeded))
+              (logf "  The objective ~a did not govern selection; hard-constraint violation was minimized first."
+                    objective-name)))
+        (when (pair? (fitness-score-components winner-score))
+          (logf "  Requirements:")
+          (for ([component (in-list (fitness-score-components winner-score))]
+                #:when (eq? (fitness-component-kind component)
+                            'hard-constraint))
+            (define margin (constraint-margin component))
+            (define passed? (zero? (fitness-component-violation component)))
+            (if margin
+                (logf "    ~a ~a ~a ~a: observed ~a; ~a ~a"
+                      (if passed? "PASS" "FAIL")
+                      (fitness-component-metric component)
+                      (constraint-relation-label
+                       (fitness-component-relation component))
+                      (compact-value (fitness-component-target component))
+                      (compact-value (fitness-component-observed component))
+                      (if (negative? margin) "shortfall" "margin")
+                      (compact-value (abs margin)))
+                (logf "    FAIL ~a: measurement unavailable"
+                      (fitness-component-metric component)))))
+        (logf "  Objective: ~a ~a; selected value ~a."
+              (objective-direction (fitness-policy-objective policy))
+              objective-name
+              (compact-value (fitness-score-objective-value winner-score)))
+        (when (pair? boundary-notices)
+          (logf "  Search-boundary guidance:")
+          (for ([notice (in-list boundary-notices)])
+            (logf "    ~a; consider widening that bound." notice)))
+        (unless (fitness-score-feasible? winner-score)
+          (when (pair? failed)
+            (logf "  Next step: relax ~a, widen relevant parameter bounds, or increase search effort."
+                  (string-join failed ", "))))
         ;; Leave the interactive model in the state the user actually selected.
         (apply-candidate (trial-candidate winner)))
       (logf "No eligible candidate was produced after ~a simulations."

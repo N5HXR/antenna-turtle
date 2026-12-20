@@ -195,7 +195,9 @@
       (cond
         [(and (= azimuth 0) (= elevation 0)) 10]
         [(and (= azimuth 180) (= elevation 0)) 0]
-        [else -10])))))
+        [else -10])
+      1.0 #f 'rhcp
+      1+0i (if (and (= azimuth 0) (= elevation 0)) 0-1i 0+0i)))))
 
 (test-case "radiation measurements expose directions, interpolation, and ratios"
   (check-equal? (gain-at grid #:azimuth 0 #:elevation 0) 10)
@@ -210,6 +212,9 @@
   (check-equal? (maximum-gain-direction grid) '(0 0))
   (check-= (front-to-back-ratio grid) 10 1e-10)
   (check-= (front-to-side-ratio grid) 20 1e-10)
+  (check-= (signed-circularity-at grid #:azimuth 0 #:elevation 0) 1.0 1e-12)
+  (check-= (circularity-at grid #:azimuth 0 #:elevation 0) 1.0 1e-12)
+  (check-= (circularity-at grid #:azimuth 90 #:elevation 0) 0.0 1e-12)
   (check-true (infinite? (axial-ratio-at grid #:azimuth 90 #:elevation 0)))
   (check-= (polarization-tilt-at grid #:azimuth 90 #:elevation 0) 0.0 1e-12)
   (check-equal? (polarization-sense-at grid #:azimuth 90 #:elevation 0)
@@ -427,6 +432,17 @@
   (define out (open-output-string))
   (power-report metrics #:output out)
   (check-equal? (get-output-string out) report))
+
+(test-case "NEC report distinguishes power budget from a non-closing far field"
+  (define pattern (constant-pattern '(0 90 180) (* 10 (/ (log 1.2) (log 10)))))
+  (define diagnostics
+    (nec2c-diagnostics 3.55 '() (nec2c-power-budget 3.55 0.5 0.5 0 0 100)))
+  (set-nec2c-pattern-grid-diagnostics! pattern diagnostics)
+  (define report (format-power-report pattern))
+  (check-regexp-match #rx"Radiation efficiency[ ]+120.00%" report)
+  (check-regexp-match #rx"NEC budget radiated / accepted: 100.00%" report)
+  (check-regexp-match #rx"Power balance residual: -20.00% of accepted power" report)
+  (check-regexp-match #rx"Validate the model and angular sampling" report))
 
 (test-case "OpenEMS power budgets use the common efficiency interface"
   (define budget

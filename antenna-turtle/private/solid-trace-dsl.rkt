@@ -18,7 +18,7 @@
   (syntax-parse stx
     [(_ width:expr item ...)
      (define items (syntax->list #'(item ...)))
-     (define allowed '(name material thickness priority precedence join miter-limit))
+     (define allowed '(name material thickness priority precedence join miter-limit mesh-edges))
      (define settings (make-hasheq))
      (define body
        (let loop ([remaining items])
@@ -54,6 +54,11 @@
                                    "join must be miter or bevel" stx value))
              #`'#,(syntax-e value))
            #''miter))
+     (define mesh-edges
+       (hash-ref settings 'mesh-edges (lambda () #'metal)))
+     (unless (memq (syntax-e mesh-edges) '(exact metal))
+       (raise-syntax-error 'with-traces "mesh-edges must be exact or metal"
+                           stx mesh-edges))
      (with-syntax ([(body-form ...) body])
        #`(call-with-traces
           width (lambda () body-form ...)
@@ -63,6 +68,7 @@
           #,@(append (optional-keyword settings 'priority #'#:precedence)
                      (optional-keyword settings 'precedence #'#:precedence))
           #:join #,join
+          #:mesh-edges '#,(syntax-e mesh-edges)
           #,@(optional-keyword settings 'miter-limit #'#:miter-limit)))]
     [(_ . _)
      (raise-syntax-error

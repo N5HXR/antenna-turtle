@@ -25,7 +25,7 @@ import {
   setModelVisibility,
 } from "./depth-mask.js";
 import { tessellateAxisAlignedTriangle } from "./surface-tessellation.js";
-import { adjacentYeeSample } from "./surface-sampling.js";
+import { adjacentYeeSample, coordinateBracket, planarPhasorAt } from "./surface-sampling.js";
 
 async function main() {
 const data = JSON.parse(document.getElementById("antenna-turtle-report-data").textContent);
@@ -203,11 +203,12 @@ let speed = 1;
 let priorTime = performance.now();
 
 const currentModeSelect = document.getElementById("current-mode");
-if (!currentModeSelect.querySelector("option[value=combined]")) {
-  const combinedOption = document.createElement("option");
-  combinedOption.value = "combined";
-  combinedOption.textContent = "charge + current";
-  currentModeSelect.append(combinedOption);
+for (const [value, label] of [["charge-magnitude", "|charge|"], ["combined", "charge + current"]]) {
+  if (currentModeSelect.querySelector(`option[value=${value}]`)) continue;
+  const option = document.createElement("option");
+  option.value = value;
+  option.textContent = label;
+  currentModeSelect.append(option);
 }
 
 const fieldQuantitySelect = document.getElementById("field-quantity");
@@ -571,6 +572,8 @@ async function createCurrentGroup(layer) {
     autoCurrentMap: planarItems.some(item => item.broadSheet) ? "surface" : "transport",
     hasPlanarItems: planarItems.length > 0,
     hasSurfaceItems: surfaceItems.length > 0,
+    hasOneSidedSheetCharge: loadedCharge.some(item =>
+      item.capture.surface_reconstruction?.method !== "planar-d-jump"),
     surfaceSamplingMinimum: surfaceSamplingOffsets.length
       ? Math.min(...surfaceSamplingOffsets) : undefined,
     surfaceSamplingMaximum: surfaceSamplingOffsets.length
@@ -1015,42 +1018,6 @@ function buildCurrentHeatmap(loaded, singletonAxis, dominantComponent) {
   };
 }
 
-function coordinateBracket(values, coordinate) {
-  if (values.length === 1) return { lower: 0, upper: 0, mix: 0 };
-  const ascending = values[0] <= values.at(-1);
-  if ((ascending && coordinate <= values[0]) || (!ascending && coordinate >= values[0]))
-    return { lower: 0, upper: 0, mix: 0 };
-  const last = values.length - 1;
-  if ((ascending && coordinate >= values[last]) || (!ascending && coordinate <= values[last]))
-    return { lower: last, upper: last, mix: 0 };
-  let upper = 1;
-  while (ascending ? values[upper] < coordinate : values[upper] > coordinate) ++upper;
-  const lower = upper - 1;
-  return {
-    lower, upper,
-    mix: (coordinate - values[lower]) / (values[upper] - values[lower]),
-  };
-}
-
-function planarPhasorAt(loaded, component, point) {
-  const brackets = ["x", "y", "z"].map((axis, index) =>
-    coordinateBracket(loaded.capture[axis], point[index]));
-  let real = 0, imaginary = 0;
-  const choices = brackets.map(bracket => bracket.lower === bracket.upper
-    ? [[bracket.lower, 1]]
-    : [[bracket.lower, 1 - bracket.mix], [bracket.upper, bracket.mix]]);
-  for (const [x, xWeight] of choices[0])
-    for (const [y, yWeight] of choices[1])
-      for (const [z, zWeight] of choices[2]) {
-        const sample = x + loaded.nx * (y + loaded.ny * z);
-        const offset = sample + loaded.sampleCount * component;
-        const weight = xWeight * yWeight * zWeight;
-        real += loaded.real[offset] * weight;
-        imaginary += loaded.imaginary[offset] * weight;
-      }
-  return { real, imaginary };
-}
-
 function attachChargeNodes(item, loaded) {
   const dimensions = [loaded.nx, loaded.ny, loaded.nz];
   const coordinates = [loaded.capture.x, loaded.capture.y, loaded.capture.z];
@@ -1452,13 +1419,15 @@ function updateCurrentLegend() {
     middle.textContent = "current → white";
     high.textContent = "+charge";
     units.textContent = "ρ / |K|";
-  } else if (currentMode === "magnitude"
+  } else if (currentMode === "magnitude" || currentMode === "charge-magnitude"
       || (currentMode === "direction" && active.hasSurfaceItems)) {
+    const charge = currentMode === "charge-magnitude";
     bar.style.background = "linear-gradient(90deg,#0c14b4,#0064ff,#00e6ff,#00ee5f,#ebff12,#ffc012,#ff3a12,#ff14cd)";
     low.textContent = currentScale === "log" ? `${currentLogFloor} dB` : "0";
     middle.textContent = "";
-    high.textContent = engineering(active.items[0].currentReference);
-    units.textContent = active.currentUnits;
+    high.textContent = engineering(charge
+      ? active.items[0].chargeMaximum : active.items[0].currentReference);
+    units.textContent = charge ? "C/m²" : active.currentUnits;
   } else {
     bar.style.background = "linear-gradient(90deg,#00e6ff,#11162c 50%,#fff45c)";
     const maximum = currentMode === "charge"
@@ -1495,7 +1464,7 @@ function updateCurrentReferenceControls(group) {
   const fixed = document.getElementById("current-fixed-reference");
   const units = document.getElementById("current-reference-units");
   const fixedOption = select.querySelector("option[value=fixed]");
-  const relevant = currentMode !== "charge";
+  const relevant = currentMode !== "charge" && currentMode !== "charge-magnitude";
   currentReferenceRow.hidden = !relevant;
   fixedOption.disabled = group.mixedCurrentUnits;
   if (group.mixedCurrentUnits && currentReferenceMode === "fixed") {
@@ -1534,8 +1503,16 @@ function currentDetail() {
     return `${base}${map}${surfaceDetail} · combined instantaneous surface view: charge polarity controls hue; current magnitude adds white highlight · ${currentScale}`
       + `${currentScale === "log" ? ` (${currentLogFloor} dB floor)` : ""} · animated`
       + ` · current 0 dB = ${engineering(active.items[0].currentReference)} ${active.currentUnits}`;
-  return `${base}${map}${surfaceDetail} · free surface charge (normal D jump) · bipolar ${currentScale}`
-    + `${currentScale === "log" ? ` (${currentLogFloor} dB floor)` : ""} · animated · C/m²`;
+  const chargeSource = active.hasOneSidedSheetCharge
+    ? "normal D on the sampled side of sheets" : "free surface charge (normal D jump)";
+  const chargeMode = currentMode === "charge-magnitude"
+    ? "|charge phasor| · phase-independent" : "signed charge · animated";
+  return `${base}${map}${surfaceDetail} · ${chargeSource} · ${chargeMode} · ${currentScale}`
+    + `${currentScale === "log" ? ` (${currentLogFloor} dB floor)` : ""} · C/m²`;
+}
+
+function staticCurrentMode() {
+  return currentMode === "magnitude" || currentMode === "charge-magnitude";
 }
 
 function updateCapture() {
@@ -1557,7 +1534,7 @@ function updateCapture() {
   document.getElementById("phase-value").textContent = `${phaseDegrees.toFixed(0)}°`;
   document.getElementById("phase").value = String(phaseDegrees);
   const phaseRelevant = active.kind === "current-group"
-    ? currentMode !== "magnitude" : !staticFieldMode();
+    ? !staticCurrentMode() : !staticFieldMode();
   document.getElementById("play").disabled = !phaseRelevant;
   document.getElementById("phase").disabled = !phaseRelevant;
 }
@@ -1680,6 +1657,9 @@ function updateSurfaceHeatmap(item, cosine, sine) {
       const instantaneous = instantaneousVector(node.current, Math.atan2(sine, cosine));
       color = magnitudeCurrentRamp(currentScaledMagnitude(
         Math.hypot(...instantaneous), item.currentReference));
+    } else if (currentMode === "charge-magnitude") {
+      color = magnitudeCurrentRamp(currentScaledMagnitude(
+        Math.hypot(node.charge.real, node.charge.imaginary), item.chargeMaximum));
     } else if (currentMode === "charge") {
       const charge = node.charge.real * cosine - node.charge.imaginary * sine;
       color = signedCurrentRamp(currentScaledSigned(charge, item.chargeMaximum));
@@ -1733,6 +1713,10 @@ function updateCurrentHeatmap(item) {
             Math.abs(signedCurrent), item.currentReference))
           : signedCurrentRamp(
             currentScaledSigned(signedCurrent, item.currentReference));
+      } else if (currentMode === "charge-magnitude") {
+        const charge = planarChargeNode(item, displayCell, vertex);
+        color = magnitudeCurrentRamp(currentScaledMagnitude(
+          Math.hypot(charge.real, charge.imaginary), item.chargeMaximum));
       } else if (currentMode === "charge") {
         const charge = planarChargeNode(item, displayCell, vertex);
         const signedCharge = charge.real * cosine - charge.imaginary * sine;
@@ -2106,22 +2090,6 @@ function updateFieldArrows(cosine, sine) {
   }
 }
 
-function coordinateBracket(coordinates, value) {
-  if (value <= coordinates[0]) return [0, 0, 0];
-  if (value >= coordinates.at(-1)) {
-    const last = coordinates.length - 1;
-    return [last, last, 0];
-  }
-  let low = 0, high = coordinates.length - 1;
-  while (high - low > 1) {
-    const middle = Math.floor((low + high) / 2);
-    if (coordinates[middle] <= value) low = middle;
-    else high = middle;
-  }
-  return [low, high,
-    (value - coordinates[low]) / (coordinates[high] - coordinates[low])];
-}
-
 function solverFieldPhasor(loaded, point) {
   const brackets = active.coordinates.map((coordinates, axis) =>
     axis === active.normalAxis
@@ -2415,7 +2383,7 @@ function animate(now) {
   const elapsed = Math.min(0.1, (now - priorTime) / 1000);
   priorTime = now;
   const phaseRelevant = active?.kind === "current-group"
-    ? currentMode !== "magnitude" : active && !staticFieldMode();
+    ? !staticCurrentMode() : active && !staticFieldMode();
   if (playing && phaseRelevant) {
     phaseDegrees = (phaseDegrees + elapsed * 90 * speed) % 360;
     updateCapture();

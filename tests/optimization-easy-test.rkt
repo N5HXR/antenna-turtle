@@ -102,4 +102,43 @@
           (void)))))
   (check-true (regexp-match? #rx"\u001b\\[" colored))
   (check-false (regexp-match? #rx"\u001b\\[" plain))
-  (check-true (regexp-match? #rx"Selected candidate" plain)))
+  (check-true (regexp-match? #rx"Selected feasible candidate" plain))
+  (check-true (regexp-match? #rx"Optimization interpretation" plain))
+  (check-true (regexp-match? #rx"FEASIBLE" plain)))
+
+(test-case "easy interpretation explains infeasible compromise selection"
+  (define output
+    (with-output-to-string
+      (lambda ()
+        (optimize
+          (#:measure
+           (measurements (metric 'circularity x) (metric 'gain 5.8))
+           #:optimize circularity
+           #:require ([gain 6])
+           #:budget 1
+           #:color? #f)
+          ([x 0 1])
+          (void)))))
+  (check-regexp-match
+   #rx"No feasible candidate; selected least-violating candidate" output)
+  (check-regexp-match #rx"INFEASIBLE" output)
+  (check-regexp-match #rx"FAIL gain >= 6[.]0000: observed 5[.]8000; shortfall 0[.]2000"
+                      output)
+  (check-regexp-match #rx"objective circularity did not govern selection" output)
+  (check-regexp-match #rx"Next step: relax gain" output))
+
+(test-case "easy progress identifies a candidate before a failed measurement"
+  (define output
+    (with-output-to-string
+      (lambda ()
+        (optimize
+          (#:measure (error 'test-measurement "deliberate failure")
+           #:optimize gain
+           #:budget 1
+           #:color? #f)
+          ([x 0 1])
+          (void)))))
+  (check-regexp-match
+   #rx"\\[optimization 1/1\\] x=[^ ]+ -> failed: test-measurement: deliberate failure"
+   output)
+  (check-regexp-match #rx"No eligible candidate was produced" output))

@@ -70,6 +70,7 @@
                    (except-in "private/solid-dsl.rkt" dielectric conductor lumped-element)
                    "private/solid-trace-dsl.rkt"
                    "private/solid-primitives.rkt"
+                   "private/stl-export.rkt"
                    "private/simulation-profile.rkt"
                    "private/simulation-dsl.rkt"
                    "private/field-capture.rkt"
@@ -84,6 +85,7 @@
            (all-from-out "private/solid-dsl.rkt")
            (all-from-out "private/solid-trace-dsl.rkt")
            (all-from-out "private/solid-primitives.rkt")
+           (all-from-out "private/stl-export.rkt")
            (all-from-out "private/simulation-profile.rkt")
            (all-from-out "private/simulation-dsl.rkt")
            (all-from-out "private/field-capture.rkt")
@@ -327,7 +329,11 @@
       [_ descriptor]))
 
   (define (wire-port-name-expression value)
-    (if (identifier? value) #`'#,(syntax-e value) value))
+    (if (and (identifier? value)
+             (or (not (identifier-binding value))
+                 (syntax-local-value value (lambda () #f))))
+        #`'#,(syntax-e value)
+        value))
 
   (define (spread-port-expression direction distance descriptor whole-form)
     (define items (syntax->list descriptor))
@@ -372,7 +378,7 @@
     #`(add-spread-wire-port-declaration
        '#,(syntax-e direction)
        #,distance
-       #:name '#,(syntax-e name)
+       #:name #,(wire-port-name-expression name)
        #:gap #,(hash-ref values 'gap)
        #:diameter #,(if (hash-has-key? values 'diameter)
                         (hash-ref values 'diameter)

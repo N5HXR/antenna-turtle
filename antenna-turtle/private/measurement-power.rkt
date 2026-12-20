@@ -241,6 +241,9 @@
   (define sampled-solid-angle (pattern-solid-angle pattern))
   (define grounded-pattern?
     (approximately= sampled-solid-angle (* 2.0 pi)))
+  (define closure-ratio
+    (and residual (positive? accepted) (/ residual accepted)))
+  (define budget-radiated (and accepted (nec2c-power-budget-radiated-power budget)))
   (power-metrics
    'nec2c (or (pattern-frequency pattern)
               (and (nec2c-diagnostics? diagnostics)
@@ -260,11 +263,24 @@
         '("NEC did not return an accepted-power budget; absolute watts are unavailable."))
     (if reflection '()
         '("Mismatch and realized efficiency require exactly one retained feedpoint."))
-    (list
-     "Air-radiated power is integrated from absolute power gain."
-     (if grounded-pattern?
-         "Ground loss is the accepted-power residual and includes numerical integration error."
-         "The accepted-power residual is numerical integration and power-balance error.")))))
+    (list "Air-radiated power is integrated from absolute power gain.")
+    (if (and (real? budget-radiated) (positive? accepted))
+        (list (format "NEC budget radiated / accepted: ~a (from the solver's power budget)."
+                      (format-percent (/ budget-radiated accepted))))
+        '())
+    (if closure-ratio
+        (list
+         (format "Power balance residual: ~a of accepted power.~a"
+                 (format-percent closure-ratio)
+                 (if grounded-pattern?
+                     " The residual can include ground absorption."
+                     "")))
+        '())
+    (if (and closure-ratio
+             (or (< closure-ratio -0.05)
+                 (and (not grounded-pattern?) (> closure-ratio 0.05))))
+        '("Power balance differs by more than 5% of accepted power. Validate the model and angular sampling before comparing absolute gain or efficiency.")
+        '()))))
 
 ;; OpenEMS is an optional backend. Dynamic lookup keeps the wire-only language
 ;; loadable on installations without Manifold or OpenEMS.

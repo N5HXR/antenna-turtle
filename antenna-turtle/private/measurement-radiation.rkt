@@ -13,7 +13,8 @@
  horizon-gain-at-frequency realized-horizon-gain-at-frequency
  maximum-gain-direction-at-frequency radiation-pattern-at-frequency
  front-to-back-ratio front-to-side-ratio
- polarization-at axial-ratio-at polarization-tilt-at polarization-sense-at
+ polarization-at signed-circularity-at circularity-at
+ axial-ratio-at polarization-tilt-at polarization-sense-at
  e-field-at
  pattern-angular-resolution measurement-pattern-frequencies)
 
@@ -362,6 +363,19 @@
   (polarization-state-axial-ratio
    (polarization-at pattern #:azimuth azimuth #:elevation elevation
                     #:interpolate? interpolate?)))
+
+(define (signed-circularity-at pattern #:azimuth azimuth #:elevation elevation
+                               #:interpolate? [interpolate? #t])
+  (polarization-state-signed-circularity
+   (polarization-at pattern #:azimuth azimuth #:elevation elevation
+                    #:interpolate? interpolate?)))
+
+(define (circularity-at pattern #:azimuth azimuth #:elevation elevation
+                        #:interpolate? [interpolate? #t])
+  (define signed
+    (signed-circularity-at pattern #:azimuth azimuth #:elevation elevation
+                           #:interpolate? interpolate?))
+  (and signed (abs signed)))
 
 (define (polarization-tilt-at pattern #:azimuth azimuth #:elevation elevation
                               #:interpolate? [interpolate? #t])

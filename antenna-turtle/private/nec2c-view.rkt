@@ -11,7 +11,9 @@
          "nec2c.rkt"
          "measurement-network.rkt"
          "measurement-radiation.rkt"
-         "network.rkt")
+         "network.rkt"
+         "touchstone.rkt"
+         (submod "touchstone.rkt" conversion))
 
 (provide
  vswr-sweep-renderers
@@ -31,6 +33,8 @@
  show-impedance-sweep
  show-smith-chart
  show-s-parameter-magnitude
+ show-s-parameter-comparison
+ (struct-out sweep-case)
  show-s-parameter-phase
  show-radiation-cut
  show-radiation-cut-comparison
@@ -121,10 +125,74 @@
      (if styles (list-ref styles (modulo index (length styles))) 'solid)
      'line)))
 
+
+(struct sweep-case (label result) #:transparent)
+
+(define (check-sweep-cases who cases)
+  (unless (and (list? cases) (pair? cases) (andmap sweep-case? cases))
+    (raise-argument-error who "nonempty list of sweep-case values" cases))
+  (define labels (map sweep-case-label cases))
+  (unless (andmap (lambda (label) (or (string? label) (symbol? label))) labels)
+    (raise-arguments-error who "case labels must be strings or symbols" "labels" labels))
+  (when (check-duplicates (map (lambda (label) (format "~a" label)) labels))
+    (raise-arguments-error who "case labels must be unique" "labels" labels)))
+
+(define (check-common-reference who references)
+  (unless (andmap (lambda (value) (= value (car references))) references)
+    (raise-arguments-error who "sweeps must have the same reference impedance"
+                           "reference impedances" references)))
+
+(define (coefficient-db value)
+  (define amplitude (magnitude value))
+  (if (zero? amplitude) -inf.0 (* 20 (/ (log amplitude) (log 10)))))
+
+(define (touchstone-network-sweep result)
+  (define reference (s2p-sweep-reference-impedance result))
+  (network-sweep
+   'Touchstone #f reference
+   (for/list ([sample (in-list (s2p-sweep-samples result))])
+     (define gamma (s2p-sample-s11 sample))
+     (define impedance
+       (if (= gamma 1) +inf.0 (* reference (/ (+ 1 gamma) (- 1 gamma)))))
+     (network-sample "S11" (s2p-sample-frequency-mhz sample) gamma impedance
+                     (coefficient-db gamma)
+                     (reflection-magnitude->vswr (magnitude gamma))))))
+
+(define (comparison-network-sweep who cases combine)
+  (check-sweep-cases who cases)
+  (define sweeps
+    (for/list ([item (in-list cases)])
+      (define result (sweep-case-result item))
+      (when (list? result)
+        (raise-argument-error who "single network sweep per case" result))
+      (normalize-network-sweep who result combine)))
+  (define references (map network-sweep-reference-impedance sweeps))
+  (check-common-reference who references)
+  (network-sweep
+   'Comparison #f (car references)
+   (append*
+    (for/list ([item (in-list cases)] [sweep (in-list sweeps)])
+      (for/list ([sample (in-list (network-sweep-samples sweep))])
+        (struct-copy network-sample sample
+                     [port-name (format "~a / ~a" (sweep-case-label item)
+                                        (network-sample-port-name sample))]))))))
+
+(define (styled-sweep-renderers series styles)
+  (for/list ([trace (in-list series)] [style (in-list styles)])
+    (lines (cursor-series-points trace)
+           #:color (cursor-series-color trace) #:style style #:width 2
+           #:label (cursor-series-label trace))))
+
 (define (normalize-network-sweep who result [combine #f])
+  (if (list? result)
+      (comparison-network-sweep who result combine)
+      (normalize-single-network-sweep who result combine)))
+
+(define (normalize-single-network-sweep who result combine)
   (define normalized
     (cond
       [(network-sweep? result) result]
+      [(s2p-sweep? result) (touchstone-network-sweep result)]
       [(nec2c-sweep-result? result) (nec2c-sweep->network-sweep result)]
       [(nec2c-gain-sweep-result? result)
        (nec2c-gain-sweep->network-sweep result)]
@@ -136,7 +204,7 @@
         who
         (string-append
          "(or/c nec2c-sweep-result? nec2c-gain-sweep-result? "
-         "openems-sweep-result? openems-multiport-result? network-sweep?)")
+         "openems-sweep-result? openems-multiport-result? network-sweep? s2p-sweep?)")
         result)]))
   (if combine
       (let* ([reference (network-sweep-reference-impedance normalized)]
@@ -998,6 +1066,24 @@
              (cursor-number (vector-ref point 1))
              value-unit))))
 
+(define (unwrapped-degrees coefficients)
+  ;; A zero coefficient has no phase. Break the plotted line at that sample.
+  (define-values (angles _previous _offset)
+    (for/fold ([angles '()] [previous #f] [offset 0])
+              ([value (in-list coefficients)])
+      (cond
+        [(zero? value) (values (cons +nan.0 angles) #f 0)]
+        [else
+         (define raw (angle value))
+         (define adjusted (+ raw offset))
+         (define next-offset
+           (cond [(and previous (> (- adjusted previous) pi)) (- offset (* 2 pi))]
+                 [(and previous (< (- adjusted previous) (- pi))) (+ offset (* 2 pi))]
+                 [else offset]))
+         (define next (+ raw next-offset))
+         (values (cons (* 180 (/ next pi)) angles) next next-offset)])))
+  (reverse angles))
+
 (define (s-parameter-series result part)
   (unless (openems-predicate? 'openems-multiport-result? result)
     (raise-argument-error
@@ -1083,7 +1169,7 @@
 (define (s-parameter-phase-renderers result)
   (s-parameter-renderers result 'phase))
 
-(define (show-s-parameter-magnitude result #:legend? [legend? #f])
+(define (show-openems-s-parameter-magnitude result #:legend? [legend? #f])
   (define series (s-parameter-series result 'magnitude))
   (show-plot
    (frequency-plot-renderers
@@ -1096,7 +1182,7 @@
    #:x-label "frequency (MHz)"
    #:y-label "S-parameter magnitude (dB)"))
 
-(define (show-s-parameter-phase result #:legend? [legend? #f])
+(define (show-openems-s-parameter-phase result #:legend? [legend? #f])
   (define series (s-parameter-series result 'phase))
   (show-plot
    (frequency-plot-renderers
@@ -1109,9 +1195,93 @@
    #:x-label "frequency (MHz)"
    #:y-label "unwrapped phase (degrees)"))
 
+
+(define (comparison-traces who cases part parameters floor-db)
+  (check-sweep-cases who cases)
+  (unless (and (list? parameters) (pair? parameters)
+               (andmap (lambda (parameter) (memq parameter '(s11 s21 s12 s22)))
+                       parameters)
+               (not (check-duplicates parameters)))
+    (raise-argument-error who "nonempty list of distinct s11, s21, s12, or s22 symbols"
+                          parameters))
+  (unless (and (rational? floor-db) (negative? floor-db))
+    (raise-argument-error who "negative finite dB floor" floor-db))
+  (define sweeps
+    (for/list ([item (in-list cases)])
+      (define result (sweep-case-result item))
+      (if (s2p-sweep? result) result (openems-result->s2p who result))))
+  (check-common-reference who (map s2p-sweep-reference-impedance sweeps))
+  (for*/list ([(item sweep color-index)
+               (in-parallel (in-list cases) (in-list sweeps) (in-naturals))]
+              [parameter (in-list parameters)])
+    (define-values (accessor style)
+      (case parameter
+        [(s11) (values s2p-sample-s11 'short-dash)]
+        [(s21) (values s2p-sample-s21 'solid)]
+        [(s12) (values s2p-sample-s12 'long-dash)]
+        [(s22) (values s2p-sample-s22 'dot)]))
+    (define samples (s2p-sweep-samples sweep))
+    (define curve-values
+      (case part
+        [(magnitude)
+         (map (lambda (sample) (max floor-db (coefficient-db (accessor sample)))) samples)]
+        [(phase) (unwrapped-degrees (map accessor samples))]))
+    (cons (cursor-series
+           (format "~a ~a" (sweep-case-label item)
+                   (string-upcase (symbol->string parameter)))
+           (for/list ([sample (in-list samples)] [value (in-list curve-values)])
+             (vector (s2p-sample-frequency-mhz sample) value))
+           (color-at color-index))
+          style)))
+
+(define (show-s-parameter-comparison
+         cases #:part [part 'magnitude] #:parameters [parameters '(s21 s11)]
+         #:frequency-range [frequency-range #f] #:floor-db [floor-db -160]
+         #:legend? [legend? #t])
+  (define who 'show-s-parameter-comparison)
+  (unless (memq part '(magnitude phase))
+    (raise-argument-error who "(or/c 'magnitude 'phase)" part))
+  (unless (or (not frequency-range)
+              (and (list? frequency-range) (= (length frequency-range) 2)
+                   (andmap rational? frequency-range)
+                   (<= 0 (first frequency-range))
+                   (< (first frequency-range) (second frequency-range))))
+    (raise-argument-error who "#f or an increasing pair of MHz bounds" frequency-range))
+  (define traces (comparison-traces who cases part parameters floor-db))
+  (define series (map car traces))
+  (define styles (map cdr traces))
+  (define phase? (eq? part 'phase))
+  (show-plot
+   (frequency-plot-renderers (styled-sweep-renderers series styles) series)
+   series
+   (if phase? (sweep-label-proc "phase" " degrees") (sweep-label-proc "magnitude" " dB"))
+   #:title (format "S-parameter ~a comparison" part)
+   #:x-label "frequency (MHz)"
+   #:y-label (if phase? "unwrapped phase (degrees)" "S-parameter magnitude (dB)")
+   #:x-min (and frequency-range (first frequency-range))
+   #:x-max (and frequency-range (second frequency-range))
+   #:legend-items (series-legend-items series styles)
+   #:legend? legend?))
+
+(define (show-s-parameter-magnitude result #:legend? [legend? (list? result)])
+  (cond
+    [(list? result) (show-s-parameter-comparison result #:legend? legend?)]
+    [(s2p-sweep? result)
+     (show-s-parameter-comparison (list (sweep-case "Touchstone" result))
+                                  #:legend? legend?)]
+    [else (show-openems-s-parameter-magnitude result #:legend? legend?)]))
+
+(define (show-s-parameter-phase result #:legend? [legend? (list? result)])
+  (cond
+    [(list? result) (show-s-parameter-comparison result #:part 'phase #:legend? legend?)]
+    [(s2p-sweep? result)
+     (show-s-parameter-comparison (list (sweep-case "Touchstone" result))
+                                  #:part 'phase #:legend? legend?)]
+    [else (show-openems-s-parameter-phase result #:legend? legend?)]))
+
 (define (show-vswr-sweep result #:max-vswr [max-vswr #f]
                          #:combine [combine #f]
-                         #:legend? [legend? #f])
+                         #:legend? [legend? (list? result)])
   (define normalized
     (normalize-network-sweep 'show-vswr-sweep result combine))
   (define backend (backend-title normalized))
@@ -1138,7 +1308,7 @@
          result
          #:floor-db [floor-db #f]
          #:combine [combine #f]
-         #:legend? [legend? #f])
+         #:legend? [legend? (list? result)])
   (define normalized
     (normalize-network-sweep 'show-return-loss-sweep result combine))
   (define backend (backend-title normalized))
@@ -1490,31 +1660,51 @@
            (smith-impedance (vector-ref point 9) (vector-ref point 10))
            (cursor-number (vector-ref point 11)))))
 
-(define (show-gain-sweep result #:legend? [legend? #f])
-  (define series (gain-sweep-cursor-series result))
+
+(define (gain-comparison-series cases)
+  (define who 'show-gain-sweep)
+  (check-sweep-cases who cases)
+  (check-common-reference
+   who
+   (for/list ([item (in-list cases)])
+     (define result (sweep-case-result item))
+     (unless (nec2c-gain-sweep-result? result)
+       (raise-argument-error who "nec2c-gain-sweep-result?" result))
+     (nec2c-gain-sweep-result-reference-impedance result)))
+  (append*
+   (for/list ([item (in-list cases)] [index (in-naturals)])
+     (for/list ([trace (in-list (gain-sweep-cursor-series (sweep-case-result item)))])
+       (cursor-series (format "~a / ~a" (sweep-case-label item) (cursor-series-label trace))
+                      (cursor-series-points trace)
+                      (color-at index))))))
+
+(define (show-gain-sweep result #:legend? [legend? (list? result)])
+  (define comparison? (list? result))
+  (define series
+    (if comparison? (gain-comparison-series result) (gain-sweep-cursor-series result)))
+  (define styles
+    (for/list ([_ (in-list series)] [index (in-naturals)])
+      (fourth (list-ref gain-sweep-series-specs
+                        (modulo index (length gain-sweep-series-specs))))))
+  (define reference-result (if comparison? (sweep-case-result (car result)) result))
   (show-plot
    (frequency-plot-renderers
-    (gain-sweep-renderers result)
+    (if comparison? (styled-sweep-renderers series styles) (gain-sweep-renderers result))
     series)
    series
    gain-sweep-label-proc
-   #:title "NEC2C gain and match over frequency"
-   #:legend-items
-   (for/list ([series (in-list series)]
-              [spec (in-list gain-sweep-series-specs)])
-     (plot-legend-item (cursor-series-label series)
-                       (cursor-series-color series)
-                       (fourth spec) 'line))
+   #:title (if comparison? "NEC2C gain and match comparison" "NEC2C gain and match over frequency")
+   #:legend-items (series-legend-items series styles)
    #:legend? legend?
    #:x-label "frequency (MHz)"
    #:y-label
    (format "gain / S11 (dB, Z0 = ~a ohms)"
-           (nec2c-gain-sweep-result-reference-impedance result))))
+           (nec2c-gain-sweep-result-reference-impedance reference-result))))
 
 ;; Descriptive alias retained alongside the concise primary name.
 (define show-gain-and-match-sweep show-gain-sweep)
 
-(define (show-impedance-sweep result #:legend? [legend? #f])
+(define (show-impedance-sweep result #:legend? [legend? (list? result)])
   (define normalized (normalize-network-sweep 'show-impedance-sweep result))
   (define backend (backend-title normalized))
   (define series (impedance-cursor-series normalized))
@@ -1534,7 +1724,7 @@
                           #:markers? [markers? #t]
                           #:theme [theme 'light]
                           #:combine [combine #f]
-                          #:legend? [legend? #f])
+                          #:legend? [legend? (list? result)])
   (define normalized
     (normalize-network-sweep 'show-smith-chart result combine))
   (define backend (backend-title normalized))

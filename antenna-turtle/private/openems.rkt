@@ -511,9 +511,10 @@
                       (format "at_charge_flux_conductor_~a" conductor-index)
                       'charge-flux 14 2
                       (geometry-minimum item) (geometry-maximum item) "C/m^2"
-                      (format "normal electric flux on conductor ~a" name)
+                      (format "normal electric flux jump across conductor ~a" name)
                       (field-capture-max-samples capture)
-                      (hash 'method "planar-direct"
+                      (hash 'method "planar-d-jump"
+                            'normal_axis (metal-sheet-plane-axis item)
                             'geometry_index geometry-index)))))
               conductors (range 1 (add1 (length conductors)))))
            '())
@@ -1273,11 +1274,39 @@
    (for/sum ([boundary (in-list (exported-sheet-boundaries-2d sheet))])
      (if (point-in-loop? point-2d boundary) 1 0))))
 
-(define (metal-boundary-edges-for-axis sheet axis resolution)
+(define (covered-metal-seam? neighbors segment axis exterior-point)
+  ;; Keep partially exposed boundaries. Neighboring copper may cover the
+  ;; full segment with more than one collinear edge, as at a split T.
+  (define varying-axis (first (segment-varying-axes segment)))
+  (define (limits edge)
+    (sort (map (lambda (point) (list-ref point varying-axis)) edge) <))
+  (match-define (list low high) (limits segment))
+  (define coordinate (list-ref (first segment) axis))
+  (define coverage
+    (for*/list ([neighbor (in-list neighbors)]
+                [edge (in-list (boundary-segments-3d neighbor))]
+                #:when (and (equal? (segment-varying-axes edge) (list varying-axis))
+                            (near? (list-ref (first edge) axis) coordinate)))
+      (match-define (list other-low other-high) (limits edge))
+      (define start (max low other-low))
+      (define end (min high other-high))
+      (and (< start end)
+           (point-in-sheet-region?
+            neighbor (list-set exterior-point varying-axis (/ (+ start end) 2)))
+           (cons start end))))
+  (define reached
+    (for/fold ([reached low]) ([interval (in-list (sort (filter values coverage) < #:key car))]
+                              #:break (and (> (car interval) reached)
+                                           (not (near? (car interval) reached))))
+      (max reached (cdr interval))))
+  (near? reached high))
+
+(define (metal-boundary-edges-for-axis sheet axis resolution neighbors)
   (define plane-axis (metal-sheet-plane-axis sheet))
   (if (= axis plane-axis)
       '()
-      (for/list ([segment (in-list (boundary-segments-3d sheet))]
+      (filter values
+       (for/list ([segment (in-list (boundary-segments-3d sheet))]
                  #:when
                  (let ([varying (segment-varying-axes segment)])
                    (and (= (length varying) 1)
@@ -1292,14 +1321,15 @@
         (define minus (list-set midpoint axis (- coordinate probe-distance)))
         (define plus-inside? (point-in-sheet-region? sheet plus))
         (define minus-inside? (point-in-sheet-region? sheet minus))
-        (list sheet
-              (cond [(and plus-inside? (not minus-inside?)) 'low]
-                    [(and minus-inside? (not plus-inside?)) 'high]
-                    [else
-                     ;; Degenerate probes can occur at a nearby corner.  The
-                     ;; symmetric exact-edge fallback is safer than guessing.
-                     'exact])
-              coordinate))))
+        (define side
+          (cond [(and plus-inside? (not minus-inside?)) 'low]
+                [(and minus-inside? (not plus-inside?)) 'high]
+                ;; Degenerate probes can occur at a nearby corner.
+                [else 'exact]))
+        (and (or (eq? side 'exact)
+                 (not (covered-metal-seam?
+                       neighbors segment axis (if (eq? side 'low) minus plus))))
+             (list sheet side coordinate))))))
 
 (define (metal-edge-sheets geometry)
   (filter (lambda (item)
@@ -1319,6 +1349,11 @@
         (if (= axis normal-axis)
             (list (list-ref (exported-sheet-minimum item) axis))
             '())]
+       [(and (exported-sheet? item) (exported-sheet-trace-width item))
+        ;; Exact traces retain inside corners and hole edges as well as bounds.
+        (append (list (list-ref (exported-sheet-minimum item) axis)
+                      (list-ref (exported-sheet-maximum item) axis))
+                (metal-boundary-coordinates-for-axis item axis))]
        [(and (exported-body? item)
              (or (eq? (em-material-kind (exported-body-material item)) 'conductor)
                  (eq? (exported-body-form item) 'surface)))
@@ -1342,19 +1377,46 @@
   ;; boundary: resolution/3 inside and 2*resolution/3 outside. If another
   ;; required line would make either shifted line excessively close, retain
   ;; the exact edge instead of creating a pathological sliver cell.
-  (define edges
+  (define sheets (metal-edge-sheets geometry))
+  (define authored-edges
     (append*
-     (for/list ([sheet (in-list (metal-edge-sheets geometry))]
+     (for/list ([sheet (in-list sheets)]
                 #:unless (= axis (metal-sheet-plane-axis sheet)))
+       (define plane (metal-sheet-plane-axis sheet))
+       (define neighbors
+         (for/list ([other (in-list sheets)]
+                    #:when (and (not (eq? sheet other))
+                                (= plane (metal-sheet-plane-axis other))
+                                (near? (list-ref (exported-sheet-minimum sheet) plane)
+                                       (list-ref (exported-sheet-minimum other) plane))
+                                (equal? (exported-sheet-material sheet)
+                                        (exported-sheet-material other))
+                                (equal? (exported-sheet-thickness sheet)
+                                        (exported-sheet-thickness other))))
+           other))
        (metal-boundary-edges-for-axis
         sheet axis
         (trace-metal-edge-resolution
-         sheet resolution minimum-trace-cells)))))
+         sheet resolution minimum-trace-cells)
+        neighbors))))
+  ;; Identical oriented edges, including the outside edge of a split trace,
+  ;; should contribute one pair. Keep the finest requested resolution.
+  (define (requested-resolution edge)
+    (trace-metal-edge-resolution (first edge) resolution minimum-trace-cells))
+  (define edges
+    (remove-duplicates
+     (sort authored-edges < #:key requested-resolution)
+     (lambda (a b) (and (eq? (second a) (second b))
+                        (near? (third a) (third b))))))
   (define-values (_existing added)
     (for/fold ([existing fixed-values] [added '()]) ([edge (in-list edges)])
       (match-define (list sheet side coordinate) edge)
       (define edge-resolution
-        (trace-metal-edge-resolution sheet resolution minimum-trace-cells))
+        ;; Facing edges can each place a line 2/3 of a local step into the
+        ;; gap. Leave at least one full step between those lines.
+        (for/fold ([step (requested-resolution edge)]) ([other (in-list edges)]
+                                                       #:unless (near? coordinate (third other)))
+          (min step (* 3/7 (abs (- coordinate (third other)))))))
       (define minimum-separation (/ edge-resolution 4))
       (define candidates
         (case side
@@ -1425,8 +1487,9 @@
 
 (define (trace-refinement-axis-values geometry axis minimum-trace-cells)
   (append*
-   (for/list ([sheet (in-list (metal-edge-sheets geometry))]
-              #:when (and (exported-sheet-trace-width sheet)
+   (for/list ([sheet (in-list geometry)]
+              #:when (and (exported-sheet? sheet)
+                          (exported-sheet-trace-width sheet)
                           (sheet-has-oblique-edges? sheet))
               #:unless (= axis (metal-sheet-plane-axis sheet)))
      (define low (list-ref (exported-sheet-minimum sheet) axis))
@@ -2085,8 +2148,18 @@
             (define name (exported-field-dump-name dump))
             (define minimum (exported-field-dump-minimum dump))
             (define maximum (exported-field-dump-maximum dump))
+            (define normal-axis (hash-ref (exported-field-dump-metadata dump) 'normal_axis #f))
             (line "capture_min = ~a;" (octave-vector minimum))
             (line "capture_max = ~a;" (octave-vector maximum))
+            (when normal-axis
+              ;; Cell-interpolated D at a zero-thickness box retains only one
+              ;; side. Request the neighboring Yee cells on both sides.
+              (define axis-name (list-ref '(x y z) normal-axis))
+              (define axis (add1 normal-axis))
+              (line "[capture_plane_error, capture_plane_index] = min(abs(mesh.~a - capture_min(~a)));" axis-name axis)
+              (line "if capture_plane_error > 1e-9 || capture_plane_index == 1 || capture_plane_index == numel(mesh.~a), error('~a: conductor charge needs a mesh cell on both sides'); end" axis-name name)
+              (line "capture_min(~a) = mesh.~a(capture_plane_index - 1);" axis axis-name)
+              (line "capture_max(~a) = mesh.~a(capture_plane_index + 1);" axis axis-name))
             (line "capture_counts = [sum(mesh.x >= capture_min(1) & mesh.x <= capture_max(1)), sum(mesh.y >= capture_min(2) & mesh.y <= capture_max(2)), sum(mesh.z >= capture_min(3) & mesh.z <= capture_max(3))];")
             ;; Reduce the longest retained axis first, one stride step at a
             ;; time.  A proportional jump here is tempting, but it can spend
@@ -2100,6 +2173,8 @@
                   (exported-field-dump-max-samples dump))
             (line "  capture_retained = ceil(capture_counts ./ capture_stride);")
             (line "  capture_candidates = capture_retained; capture_candidates(capture_counts <= 2) = 0;")
+            (when normal-axis
+              (line "  capture_candidates(~a) = 0;" (add1 normal-axis)))
             (line "  [capture_longest, capture_axis] = max(capture_candidates);")
             (line "  if capture_longest <= 2, break; end")
             (line "  capture_stride(capture_axis) = min(capture_counts(capture_axis)-1, capture_stride(capture_axis)+1);")
@@ -2133,8 +2208,27 @@
           ;; documented array order independent of HDF5 library details.
           (for ([dump (in-list field-dumps)])
             (define name (exported-field-dump-name dump))
+            (define normal-axis (hash-ref (exported-field-dump-metadata dump) 'normal_axis #f))
             (line "[capture_field, capture_mesh] = ReadHDF5Dump([Sim_Path '/~a.h5']);" name)
             (line "capture_values = capture_field.FD.values{1} .* capture_scale;")
+            (when normal-axis
+              ;; D is in solver coordinates. The jump is positive-axis side
+              ;; minus negative-axis side, even when the sheet faces down.
+              (define axis (add1 normal-axis))
+              (define plane (number-string (list-ref (exported-field-dump-minimum dump) normal-axis)))
+              (line "capture_plane = ~a;" plane)
+              (line "capture_axis_values = capture_mesh.lines{~a};" axis)
+              (line "capture_minus = find(capture_axis_values < capture_plane, 1, 'last');")
+              (line "capture_plus = find(capture_axis_values > capture_plane, 1, 'first');")
+              (line "if isempty(capture_minus) || isempty(capture_plus), error('~a: expected electric flux on both sides of sheet'); end" name)
+              (define (slice side)
+                (string-join
+                 (for/list ([candidate (in-range 3)])
+                   (if (= candidate normal-axis) side ":"))
+                 ","))
+              (line "capture_values = capture_values(~a,:) - capture_values(~a,:);"
+                    (slice "capture_plus") (slice "capture_minus"))
+              (line "capture_mesh.lines{~a} = capture_plane;" axis))
             (line "capture_shape = size(capture_values); capture_shape(end+1:4) = 1;")
             (line "fid = fopen([Sim_Path '/~a-real.f32'], 'wb'); fwrite(fid, real(capture_values(:)), 'float32'); fclose(fid);" name)
             (line "fid = fopen([Sim_Path '/~a-imag.f32'], 'wb'); fwrite(fid, imag(capture_values(:)), 'float32'); fclose(fid);" name)
@@ -3164,10 +3258,12 @@
     (define treatment (trace-mesh-treatment sheet))
     (printf "OpenEMS trace mesh: ~a -- ~a~a\n"
             (exported-sheet-name sheet)
-            (case treatment
-              [(ideal-orthogonal) "ideal orthogonal metal-edge treatment"]
-              [(hybrid) "hybrid orthogonal/oblique treatment"]
-              [else "oblique width-based Cartesian refinement"])
+            (if (eq? (exported-sheet-mesh-edges sheet) 'exact)
+                "exact boundary mesh lines"
+                (case treatment
+                  [(ideal-orthogonal) "ideal orthogonal metal-edge treatment"]
+                  [(hybrid) "hybrid orthogonal/oblique treatment"]
+                  [else "oblique width-based Cartesian refinement"]))
             (if (eq? treatment 'ideal-orthogonal)
                 ""
                 (format "; target ~a cells across width"

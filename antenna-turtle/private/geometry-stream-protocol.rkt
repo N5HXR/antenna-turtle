@@ -52,6 +52,7 @@
 (define (reference-frequency->jsexpr value)
   (cond
     [(eq? value #f) 'null]
+    [(broadband-loss-range? value) (broadband-loss-range->jsexpr value)]
     [(symbol? value) (symbol->string value)]
     [else (json-number value)]))
 

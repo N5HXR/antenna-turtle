@@ -75,6 +75,26 @@
 (define (pcoord-z who point)
   (coordinate-string who (export-z (point3-z point))))
 
+(define (nec-point-key who point)
+  ;; These are the exact coordinate tokens that will be written to the deck.
+  ;; Comparing them catches tiny floating-point residuals which are nonzero in
+  ;; Racket but round to a stationary GW card at NEC's export precision.
+  (list (pcoord who point point3-x)
+        (pcoord who point point3-y)
+        (pcoord-z who point)))
+
+(define (validate-nec-wire-span! who edge start end)
+  (define exported-start (nec-point-key who start))
+  (define exported-end (nec-point-key who end))
+  (when (equal? exported-start exported-end)
+    (raise-arguments-error
+     who
+     "wire collapses to zero length at NEC coordinate precision"
+     "wire" (wire-edge-id edge)
+     "start" (vertex-point (wire-edge-start edge))
+     "end" (vertex-point (wire-edge-end edge))
+     "exported point" exported-start)))
+
 (define (validate-ground-geometry! who [surface-geometry #f])
   (when (model-grounded?)
     (for ([edge (in-list (model-edges))])
@@ -655,6 +675,7 @@
     (define b (if (and ends (hash-has-key? ends 'end))
                   (hash-ref ends 'end)
                   (edge-export-point surface-geometry edge 'end)))
+    (validate-nec-wire-span! who edge a b)
     (define count (nec2c-edge-segment-count edge max-length))
     (fprintf out
              "GW ~a ~a ~a ~a ~a ~a ~a ~a ~a\n"

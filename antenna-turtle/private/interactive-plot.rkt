@@ -241,8 +241,14 @@
   (define controls
     (new horizontal-panel%
          [parent root]
-         [alignment '(right center)]
+         [alignment '(left center)]
+         [border 4]
          [stretchable-height #f]))
+  (new message% [parent controls] [label "Antenna Turtle"])
+  (new horizontal-pane%
+       [parent controls]
+       [stretchable-width #t]
+       [stretchable-height #f])
   (define y-min-field #f)
   (define y-max-field #f)
   (define (bound-text value)

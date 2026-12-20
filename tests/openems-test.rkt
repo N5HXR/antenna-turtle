@@ -62,6 +62,16 @@
       (check-equal?
        (length (network-sweep-samples (openems-sweep->network-sweep result)))
        2)
+      (define exported (make-temporary-file "antenna-turtle-openems~a.s2p"))
+      (dynamic-wind
+        void
+        (lambda ()
+          (write-s2p exported result)
+          (define imported (first (s2p-sweep-samples (import-s2p exported))))
+          (check-= (s2p-sample-frequency-mhz imported) 900 1e-12)
+          (check-equal? (s2p-sample-s21 imported) 0.8-0.1i)
+          (check-equal? (s2p-sample-s12 imported) 0.79-0.09i))
+        (lambda () (delete-file exported)))
       (define mixed-reference-result
         (struct-copy openems-multiport-result result
           [ports (list (openems-result-port 'input 50)
@@ -606,7 +616,7 @@
   (delete-file mock-octave)
   (clear-bodies))
 
-(test-case "OpenEMS field capture balances retained volume dimensions"
+(test-case "OpenEMS field capture balances volume dimensions and retains both sides of sheets"
   (reset-model!)
   (model frequency 900)
   (sheet name ground
@@ -623,13 +633,25 @@
       (openems-sweep
        850 950 #:octave mock-octave #:progress? #f #:record-radiation? #f
        #:field-capture
-       (field-capture #:frequency 900 #:volume '(electric)
+       (field-capture #:frequency 900 #:volume '(electric) #:current 'conductors
                       #:max-samples 250000))
       #f))
   (check-true (exn:fail:openems? failure))
   (define artifacts
     (openems-run-info-artifacts (exn:fail:openems-run-info failure)))
   (define driver (file->string (openems-artifacts-driver-path artifacts)))
+  (define manifest (openems-run-info-manifest (exn:fail:openems-run-info failure)))
+  (define charge-dump
+    (findf (lambda (dump) (equal? (hash-ref dump 'quantity) "charge-flux"))
+           (hash-ref (hash-ref manifest 'field_capture) 'dumps)))
+  (define reconstruction (hash-ref charge-dump 'surface_reconstruction))
+  (check-equal? (hash-ref reconstruction 'method) "planar-d-jump")
+  (check-equal? (hash-ref reconstruction 'normal_axis) 2)
+  (check-true (string-contains? driver "capture_min(3) = mesh.z(capture_plane_index - 1);"))
+  (check-true (string-contains? driver "capture_max(3) = mesh.z(capture_plane_index + 1);"))
+  (check-true (string-contains? driver "capture_candidates(3) = 0;"))
+  (check-true (string-contains? driver
+    "capture_values(:,:,capture_plus,:) - capture_values(:,:,capture_minus,:);"))
   (check-regexp-match
    #rx"capture_stride\\(capture_axis\\) = min\\(capture_counts\\(capture_axis\\)-1, capture_stride\\(capture_axis\\)\\+1\\)"
    driver)
@@ -1013,6 +1035,51 @@
    (openems-run-info-artifacts (exn:fail:openems-run-info failure)))
   (delete-file mock-octave)
   (clear-bodies))
+
+(test-case "OpenEMS meshes joined and split T crossbars identically"
+  (define mock-octave (make-temporary-file "mock-octave~a"))
+  (display-to-file "#!/bin/sh\nexit 0\n" mock-octave #:exists 'truncate)
+  (file-or-directory-permissions mock-octave #o755)
+  (define (critical-lines split?)
+    (reset-model!)
+    (model frequency 2450 impedance 50)
+    (with-scale millimeters
+      (sheet rect size '(60 40) material pec)
+      (move up 1.6)
+      (with-traces 3 material pec (move forward 15))
+      (move forward 1.5)
+      (if split?
+          (begin
+            (from-here (with-traces 3 material pec (move left 10)))
+            (from-here (with-traces 3 material pec (move right 10))))
+          (from-here
+            (move left 10)
+            (with-traces 3 material pec (move right 20))))
+      (move forward 4)
+      (from-here
+        (move left 10)
+        (with-traces 3 material pec (move right 20)))
+      (move back 12 down 0.8)
+      (port up name 'input gap 1.6 size '(3 3)))
+    (define failure
+      (with-handlers ([exn:fail:openems? values])
+        (openems-sweep 2000 3000 #:octave mock-octave #:progress? #f)
+        #f))
+    (check-true (exn:fail:openems? failure))
+    (define info (exn:fail:openems-run-info failure))
+    (define mesh (hash-ref (openems-run-info-manifest info) 'mesh))
+    (openems-close! (openems-run-info-artifacts info))
+    (for/list ([axis (in-list '(critical_x critical_y critical_z))])
+      (sort (hash-ref mesh axis) <)))
+  (dynamic-wind
+    void
+    (lambda ()
+      (for ([joined (in-list (critical-lines #f))]
+            [split (in-list (critical-lines #t))])
+        (check-equal? (length joined) (length split))
+        (for ([a (in-list joined)] [b (in-list split)])
+          (check-= a b 1e-12))))
+    (lambda () (delete-file mock-octave) (clear-bodies))))
 
 (test-case "OpenEMS rejects a rotated frame in a multiport model"
   (reset-model!)

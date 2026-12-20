@@ -165,6 +165,31 @@
   (check-equal? (wire-edge-feed-name (car feeds)) "feedline")
   (check-equal? (wire-edge-feed-location (car feeds)) 'center))
 
+(test-case "programmatic port names and phased coax inputs support arrays"
+  (reset-model!)
+  (model title "Programmatic phased coax array"
+         frequency 146
+         max-length 0.1
+         wire-diameter 0.002)
+  (for ([index (in-range 2)])
+    (define port-name (format "antenna-~a" index))
+    (define antenna-port
+      (with-wire
+        (spread left 1 port (port-name gap 0.05 anchor center))))
+    (coax name (format "coax-~a" index)
+          type rg58
+          output antenna-port
+          feed (input 1.0 (* index 90))
+      (move down (+ 1 index)))
+    (move forward 2))
+  (check-equal?
+   (map wire-port-declaration-name (model-wire-ports))
+   '("antenna-0" coax-0-input "antenna-1" coax-1-input))
+  (define feeds (filter wire-edge-feed? (model-edges)))
+  (check-equal? (map wire-edge-feed-name feeds) '("coax-0" "coax-1"))
+  (check-equal? (map wire-edge-feed-amplitude feeds) '(1.0 1.0))
+  (check-equal? (map wire-edge-feed-phase feeds) '(0 90)))
+
 (test-case "catalog coax supplies RG-58 defaults and finds the local output port"
   (build-catalog-coax-fed-dipole)
   (define coax (first (model-wire-coaxes)))

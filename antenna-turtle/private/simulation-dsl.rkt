@@ -2,12 +2,14 @@
 
 (require racket/list
          racket/port
+         (only-in "core.rkt" model-frequency)
          "field-capture.rkt"
+         "html-report.rkt"
          "openems.rkt"
          "simulation-profile.rkt"
          (for-syntax racket/base racket/list syntax/parse))
 
-(provide simulate radiation-pattern)
+(provide simulate radiation-pattern openems-auto-report)
 
 (define (run-openems-simulation start-mhz stop-mhz profile
                                 #:octave [octave #f]
@@ -54,6 +56,38 @@
                      [current-error-port (open-output-nowhere)])
         (run))
       (run)))
+
+(define (openems-auto-report destination
+                             #:sweep [sweep #f]
+                             #:profile [profile standard]
+                             #:field-capture [capture #f]
+                             #:record-radiation? [record-radiation? #f]
+                             #:title [title #f])
+  (unless (path-string? destination)
+    (raise-argument-error 'openems-auto-report "path-string?" destination))
+  (unless (or (not title) (string? title))
+    (raise-argument-error 'openems-auto-report "(or/c #f string?)" title))
+  (unless (or (not capture) (field-capture? capture))
+    (raise-argument-error 'openems-auto-report "(or/c #f field-capture?)" capture))
+  (define center (model-frequency))
+  (define half-octave (sqrt 2.0))
+  (define frequency-range
+    (or sweep (list (/ center half-octave) (* center half-octave))))
+  (unless (and (list? frequency-range)
+               (= (length frequency-range) 2)
+               (andmap rational? frequency-range)
+               (< 0 (first frequency-range) (second frequency-range)))
+    (raise-argument-error 'openems-auto-report
+                          "two increasing positive sweep frequencies in MHz"
+                          frequency-range))
+  (define field-request
+    (or capture (field-capture #:frequency center #:current 'conductors)))
+  (define result
+    (run-openems-simulation
+     (first frequency-range) (second frequency-range) profile
+     #:record-radiation? record-radiation?
+     #:field-capture field-request))
+  (write-openems-html-report result destination #:title title))
 
 (begin-for-syntax
   (define (parse-settings stx items)

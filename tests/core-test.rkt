@@ -199,6 +199,22 @@
              (lambda () (export-nec2c planar-path)))
   (delete-file planar-path))
 
+(test-case "NEC2C export rejects wires that collapse at deck precision"
+  (reset-model!)
+  (maximum-segment-length 1/10)
+  (wire-on)
+  ;; This is physically nonzero to Racket, but both endpoints serialize as
+  ;; 0.000000000000 in a NEC GW card.  NEC2C otherwise derives NaN segment
+  ;; orientation data and may never return.
+  (forward 1e-13)
+  (define path
+    (make-temporary-file "antenna-turtle-zero-wire~a.nec" #f
+                         (current-directory)))
+  (check-exn
+   #rx"wire collapses to zero length at NEC coordinate precision"
+   (lambda () (export-nec2c path)))
+  (delete-file path))
+
 (test-case "proximity snapping repairs drift and zero disables it"
   (reset-model!)
   (snap-length 1/100)

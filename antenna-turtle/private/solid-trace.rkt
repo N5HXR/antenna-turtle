@@ -260,28 +260,20 @@
                    -1 half-width join miter-limit)))
   (define polygons
     (append
-     (for/list ([index (in-range count)])
-       (define point (list-ref points index))
-       (define next (list-ref points (modulo (add1 index) count)))
-       (define direction (list-ref directions index))
-       (define normal (left-normal direction))
-       (list (p+ point (p* normal half-width))
-             (p+ next (p* normal half-width))
-             (p+ next (p* normal (- half-width)))
-             (p+ point (p* normal (- half-width)))))
-     (for/list ([index (in-range count)])
-       (define point (list-ref points index))
-       (define previous-direction
-         (list-ref directions (modulo (sub1 index) count)))
-       (define next-direction (list-ref directions index))
-       (remove-consecutive-duplicates
-        (append
-         (list (p+ point (p* (left-normal previous-direction) half-width)))
-         (list-ref left-joins index)
-         (list (p+ point (p* (left-normal next-direction) half-width))
-               (p+ point (p* (left-normal next-direction) (- half-width))))
-         (reverse (list-ref right-joins index))
-         (list (p+ point (p* (left-normal previous-direction) (- half-width)))))))))
+     ;; Adjacent strips meet along the line from the inner to the outer
+     ;; miter. At a bevel, each strip meets a different end of the bevel.
+     (for/list ([left (in-list left-joins)]
+                [right (in-list right-joins)]
+                [next-left (in-list (append (rest left-joins) (list (first left-joins))))]
+                [next-right (in-list (append (rest right-joins) (list (first right-joins))))])
+       (list (last left) (first next-left) (first next-right) (last right)))
+     (for/list ([left (in-list left-joins)]
+                [right (in-list right-joins)]
+                #:when (or (pair? (rest left)) (pair? (rest right))))
+       ;; Only the outside of a turn can bevel. The inside vertex is shared.
+       (if (pair? (rest left))
+           (list (first left) (last left) (first right))
+           (list (first left) (last right) (first right))))))
   (values polygons
           (list (append* left-joins)
                 (reverse (append* right-joins)))))
@@ -291,6 +283,7 @@
                           #:material [material (current-solid-material)]
                           #:thickness [thickness #f]
                           #:precedence [precedence #f]
+                          #:mesh-edges [mesh-edges 'metal]
                           #:join [join 'miter]
                           #:miter-limit [miter-limit 4])
   (unless (and (real? width) (rational? width) (positive? width))
@@ -368,4 +361,4 @@
    (map (lambda (boundary) (map world boundary)) boundaries-2d)
    (apply point3 normal)
    #:precedence precedence #:thickness thickness
-   #:mesh-edges 'metal #:trace-width effective-width))
+   #:mesh-edges mesh-edges #:trace-width effective-width))

@@ -1152,6 +1152,22 @@ blue/turquoise markers.
 Inline wire `lumped-element` forms can represent a first-order common-mode
 choke on the shield path.
 
+For arrays, names may be computed and each generated coax input can carry its
+own excitation amplitude and phase:
+
+```racket
+(define port-name (format "antenna-~a" index))
+(define antenna-port
+  (with-wire
+    (spread left driven-length
+            port (port-name gap feed-gap anchor center))))
+(coax name (format "coax-~a" index)
+      type rg58
+      output antenna-port
+      feed (input 1.0 phase-degrees)
+  (move down feedline-length))
+```
+
 Coax profiles include `rg58`, `rg6`, the RG-8/RG-174/RG-3xx families, and
 LMR-195/240/400/600. Profile values can always be overridden. To cascade a
 passive 75-ohm RG-6 matching section with an outer RG-58 feedline, declare the

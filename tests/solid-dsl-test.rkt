@@ -39,10 +39,12 @@
   (define diagonal
     (with-traces 2
       name diagonal
+      mesh-edges exact
       (move forward 5)
       (turn left 45)
       (move forward 5)))
   (check-equal? (planar-sheet-name diagonal) 'diagonal)
+  (check-equal? (planar-sheet-mesh-edges diagonal) 'exact)
   (check-true (> (length (planar-sheet-points diagonal)) 4))
   (check-true (> (length (planar-sheet-polygons diagonal)) 1))
   (check-true
@@ -62,7 +64,6 @@
       (turn left 90)
       (move forward 4)))
   (check-equal? (length (planar-sheet-boundaries loop-trace)) 2)
-  (check-true (> (length (planar-sheet-polygons loop-trace)) 4))
   (clear-bodies)
   (check-exn #rx"branch or discontinue"
              (lambda ()
@@ -71,6 +72,36 @@
   (check-exn #rx"left the trace plane"
              (lambda ()
                (with-traces 1 (move up 1))))
+  (clear-bodies))
+
+(test-case "closed-trace fill matches the mitered or beveled outline"
+  (define-syntax-rule (draw-ring style angle)
+    (with-traces 1
+      join style
+      (move forward 4)
+      (turn left angle)
+      (move forward 4)
+      (turn left angle)
+      (move forward 4)
+      (turn left angle)
+      (move forward 4)))
+  (define (area polygon)
+    (/ (abs (for/sum ([a (in-list polygon)]
+                     [b (in-list (append (rest polygon) (list (first polygon))))])
+              (- (* (point3-x a) (point3-y b))
+                 (* (point3-x b) (point3-y a)))))
+       2))
+  (for* ([join (in-list '(miter bevel))]
+         [angle (in-list '(90 -90))])
+    (reset-model!)
+    (define ring (if (eq? join 'miter) (draw-ring miter angle) (draw-ring bevel angle)))
+    (define polygons (planar-sheet-polygons ring))
+    (define areas (sort (map area (planar-sheet-boundaries ring)) <))
+    (define expected-area (if (eq? join 'miter) 16 15.5))
+    (check-= (- (second areas) (first areas)) expected-area 1e-12)
+    (check-= (apply + (map area polygons)) expected-area 1e-12)
+    (check-equal? (sort (map length polygons) <)
+                  (if (eq? join 'miter) '(4 4 4 4) '(3 3 3 3 4 4 4 4))))
   (clear-bodies))
 
 (test-case "with-traces accepts every axial plane and rejects an oblique plane"

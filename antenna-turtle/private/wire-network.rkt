@@ -401,6 +401,8 @@
                                    #:diameter [diameter #f]
                                    #:anchor [anchor 'center]
                                    #:feed-name [feed-name #f]
+                                   #:feed-amplitude [feed-amplitude 1.0]
+                                   #:feed-phase [feed-phase 0.0]
                                    #:generated? [generated? #f])
   (define who 'wire-port)
   (when (current-wire-active?)
@@ -439,7 +441,8 @@
      (set! effective-diameter (current-wire-diameter))
      (goto negative)
      (when feed-name
-       (mark-feed (make-feed-spec 'center feed-name)))
+       (mark-feed
+        (make-feed-spec 'center feed-name feed-amplitude feed-phase)))
      (define old-count (length (model-edges)))
      (call-with-wire (lambda () (goto positive)))
      (define new-edges (drop (model-edges) old-count))
@@ -626,6 +629,8 @@
                                     #:input-gap input-gap
                                     #:input-direction [input-direction 'forward]
                                     #:feed? [feed? #t]
+                                    #:feed-amplitude [feed-amplitude 1.0]
+                                    #:feed-phase [feed-phase 0.0]
                                     #:shield? [shield? #t])
   (define who 'coax)
   (unless (and (procedure? thunk) (procedure-arity-includes? thunk 0))
@@ -694,6 +699,8 @@
         #:gap input-gap
         #:anchor 'start
         #:feed-name (and feed? (format "~a" name))
+        #:feed-amplitude feed-amplitude
+        #:feed-phase feed-phase
         #:generated? #t))
      (define line
        (add-transmission-line-declaration

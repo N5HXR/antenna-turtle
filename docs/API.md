@@ -1298,6 +1298,48 @@ in section 9. Supplying solid settings selects the solid primitive instead.
 `read-stl-solid` is the procedural `(read-stl-solid path)` reader; it returns
 an unregistered Manifold solid for CSG use.
 
+`(export-stl path [#:body name])` writes one placed solid body from the
+current model to a binary STL. If the model has several solid bodies, select
+one by its symbol name. The exporter writes coordinates in millimeters for
+slicing. Planar sheets, ports, and lumped elements stay outside the STL.
+
+Request knife guides with `#:trough-sheets 'auto`. This selects conductive
+sheets on the top, bottom, and axis-aligned side planes of the chosen body's
+bounds. Each guide cuts into the body from the face that carries its sheet.
+Pass a list of sheet names to limit which foil footprints get guides.
+
+```racket
+(export-stl "coupon.stl"
+            #:body 'printed-pla
+            #:trough-sheets 'auto
+            #:trough-width 0.4
+            #:trough-depth 0.25)
+```
+
+Width and depth are in millimeters and default to the values shown. The
+export unions the selected foil footprints on each face and cuts a shallow trough on the
+waste side of the resulting edges. The inner lip follows the modeled foil
+edge. Troughs reach the board edge wherever the foil does, and overlapping
+sheets on the same face have no cut line at the join. If a ground sheet
+covers the entire face, its outline produces no trough within the board.
+The model geometry used for simulation stays intact.
+
+For repeatable connector launches on a rectangular board, add
+`#:port-taper-width` and `#:port-taper-length` in millimeters:
+
+```racket
+(export-stl "coupon-sma.stl"
+            #:trough-sheets 'auto
+            #:port-taper-width 1.2
+            #:port-taper-length 3)
+```
+
+The guides taper to the specified width at the board edge, centered on each
+vertical edge port. The taper starts at the full feed width the specified
+distance inward. The feed must be straight and match the port width over
+that distance. The default taper length is 3 mm. The taper applies to the
+top-face cutting guides and leaves the model's simulated feed geometry intact.
+
 ### Planar turtle traces: `(with-traces width settings ... body ...)`
 
 `with-traces` sweeps a constant-width conducting sheet along ordinary turtle
@@ -1307,6 +1349,7 @@ movements. It is the planar-sheet counterpart to `with-wire`:
 (with-traces width
   [name value] [material material] [thickness length]
   [priority integer | precedence integer]
+  [mesh-edges (metal | exact)]
   [join (miter | bevel)] [miter-limit factor]
   body ...+)
 ```
@@ -1314,6 +1357,10 @@ movements. It is the planar-sheet counterpart to `with-wire`:
 The width, explicit thickness, and all turtle movement are interpreted in the
 active `with-scale`. `miter-limit` defaults to 4, `join` to `miter`, material
 to the current solid material, and name to a fresh scene-local symbol.
+`mesh-edges metal` is the default. Use `mesh-edges exact` to place OpenEMS
+mesh lines on orthogonal trace boundaries, including inside corners and
+holes, without the shifted metal-edge pairs. Oblique segments still receive
+width-based refinement.
 
 ```racket
 (with-scale millimeters
@@ -1865,9 +1912,18 @@ Declares a named differential fixture segment for a NEC transmission line:
 turtle and `anchor end` puts the positive terminal there. Names are registered
 with the current model, survive nested `from-here` scopes, and can be used
 directly in `output` and `input` settings. The older expression form with
-`name` remains supported for programmatic models. NEC export always emits the
-fixture with exactly one segment. `show-model` draws its negative and positive
-terminals as blue and turquoise markers.
+`name` remains supported for programmatic models. A lexically bound name in an
+embedded `spread` port is evaluated rather than treated as a literal symbol:
+
+```racket
+(define port-name (format "antenna-~a" index))
+(with-wire
+  (spread left driven-length
+          port (port-name gap feed-gap anchor center)))
+```
+
+NEC export always emits the fixture with exactly one segment. `show-model`
+draws its negative and positive terminals as blue and turquoise markers.
 
 ### `(coax setting value ... body ...)`
 
@@ -1893,10 +1949,21 @@ override profile values. Without a profile, `impedance` defaults to 50 ohms,
 `diameter` to the current wire diameter, `color` to `"purple"`, and
 `velocity-factor` is required. `input-direction` defaults to `up`.
 
-The generated input is normally fed. Use `feed none` for a passive section in
-a cascade. A named coax may itself be referenced as the input terminal of that
-section, so an antenna-side RG-6 matching section followed by an RG-58
-feedline can be declared as:
+The generated input is normally fed at amplitude 1 and phase 0 degrees. Use
+`feed (input amplitude phase)` for a phased array, or `feed none` for a passive
+section in a cascade:
+
+```racket
+(coax name (format "coax-~a" index)
+      type rg58
+      output antenna-port
+      feed (input 1.0 phase-degrees)
+  (move down feedline-length))
+```
+
+A named coax may itself be referenced as the input terminal of a passive
+section, so an antenna-side RG-6 matching section followed by an RG-58 feedline
+can be declared as:
 
 ```racket
 (coax name quarter-stub type rg6 output antenna-feed feed none
@@ -2277,6 +2344,23 @@ OpenEMS-only. NEC and OpenEMS profiles otherwise share
 `surface-current-case`, `show-surface-current-comparison`, shared dB scaling,
 and the same `20 log10` amplitude convention.
 
+### `(openems-auto-report destination ...)`
+
+Runs OpenEMS for the current model and writes a self-contained HTML report.
+It returns the complete report path and retains the simulation artifacts.
+By default it uses the `standard` profile, sweeps half an octave on either
+side of `model-frequency`, and records conductor currents at
+`model-frequency` for the first excitation. Radiation recording is off.
+
+```racket
+(openems-auto-report "stepped-filter.html" #:sweep '(1000 4400))
+```
+
+Use `#:profile` to select a simulation profile, `#:field-capture` to supply
+a capture request, `#:record-radiation? #t` to retain radiation data, and
+`#:title` to override the model title. Sweep bounds are in MHz and must
+include the capture frequency.
+
 ### `(write-html-report result destination ...)`
 
 Writes a single self-contained interactive HTML report and returns its complete
@@ -2301,8 +2385,11 @@ Three.js, and all controls. It opens directly from a `file:` URL in a modern
 browser and performs no network fetch. Planar conductors offer `|current|`,
 `dir(current)`, and surface-charge color modes. Current is width-integrated for
 the primary presentation so ideal PEC edge crowding does not consume the
-palette; charge comes from a companion normal electric-flux dump. Adjacent
-station colors are interpolated across display triangles without changing the
+palette. Planar sheet charge is the jump in normal electric displacement
+between the adjacent Yee cells on both sides of the sheet. Choose `charge`
+for animated signed density or `|charge|` for the phase-independent phasor
+magnitude. Earlier reports label their one-sided sheet captures separately.
+Adjacent station colors are interpolated across display triangles without changing the
 underlying capture resolution.
 Planar conductor layers also provide an independent current-map choice.
 `transport current` retains the width-integrated station presentation used to
@@ -2997,9 +3084,17 @@ free-space grids cover the full sphere. Retained feed impedance supplies
 mismatch and realized efficiency when exactly one feed is present.
 Air-radiated watts are the integrated efficiency times accepted power. After
 subtracting explicit structure and network losses, a grounded model's
-remainder is labeled `ground-or-unaccounted`; it includes angular-integration
-and solver closure error. Increase angular resolution and check convergence
-before interpreting a small residual as physical ground heat.
+remainder is labeled `ground-or-unaccounted`; it can include ground absorption
+as well as angular integration and solver closure error.
+
+The NEC report shows the residual as a percentage of accepted power, separately
+from the table's incident-referenced percentages. It also shows radiated divided
+by accepted power from NEC's own budget alongside the efficiency derived from
+the far field. A solver budget that closes can still disagree with the pattern
+integral. The report flags residuals larger than 5% in free space, or excess
+accounted power larger than 5% with ground. This threshold is a reporting
+heuristic, not an accuracy guarantee. Check both angular resolution and
+geometry segmentation before using the absolute gain for antenna comparisons.
 
 ## 14. Export Functions
 
@@ -3287,6 +3382,27 @@ name. Export the antenna-only network when the file will be used as a load in
 another simulator; exporting a model that already contains its matching
 network and then recreating that network elsewhere double-counts it.
 
+### Two-port Touchstone sweeps
+
+`(import-s2p path)` reads Touchstone 1.x two-port S data in RI, MA, or DB format. It retains the real reference impedance, each sample frequency in MHz, and the complex coefficients in S11, S21, S12, S22 order. Continued records and `!` comments are accepted. The importer supports network records only.
+
+`(write-s2p destination sweep)` writes MHz/RI Touchstone from an imported sweep or a two-port OpenEMS result. The destination can be a path or output port. OpenEMS export uses the result's port order and common reference impedance. Every frequency must contain all four coefficients.
+
+```racket
+(write-s2p "openems.s2p" result)
+(define cases
+  (list (sweep-case "Calculated" (import-s2p "filter.s2p"))
+        (sweep-case "Simulated" (import-s2p "openems.s2p"))
+        (sweep-case "Measured" (import-s2p "vna.s2p"))))
+(show-s-parameter-comparison cases #:frequency-range '(1000 4400))
+(show-s-parameter-phase cases)
+(show-smith-chart cases)
+```
+
+`show-s-parameter-comparison` also accepts live two-port OpenEMS sweeps in `sweep-case`. By default it plots S21 and S11 magnitude with colors for cases and line styles for parameters. Use `#:parameters` to select S11, S21, S12, or S22, `#:part 'phase` for unwrapped phase, and `#:floor-db` to set the magnitude floor. Each trace retains its own frequency samples. Cases in a graph must share a reference impedance.
+
+`show-s-parameter-magnitude`, `show-s-parameter-phase`, `show-return-loss-sweep`, `show-vswr-sweep`, `show-impedance-sweep`, and `show-smith-chart` accept lists of `sweep-case` values. The reflection-based plots use S11 (port 1) for imported sweeps. `show-gain-sweep` and its `show-gain-and-match-sweep` alias accept labeled NEC2C gain sweeps.
+
 ### `(nec2c-vswr-sweep start stop [#:steps count | #:step increment] common-keywords ...)`
 
 Runs an inclusive additive frequency sweep. `#:steps` counts both endpoints;
@@ -3446,7 +3562,8 @@ disqualified. If it returns `#f` in both directions, the runs are tied.
 
 (nec2c-metrics frequency
                 #:theta-step [degrees 5]
-                #:phi-step [degrees 5])
+                #:phi-step [degrees 5]
+                #:timeout [seconds-or-#f 30])
 
 (optimization-best experiment)
 (optimization-best-candidate experiment)
@@ -3468,11 +3585,33 @@ simulation it prints the estimated trial range; the explicit budget options
 override individual choices, and `#:budget` is always a hard total ceiling.
 
 The easy metric catalog contains `gain`, `realized-gain`, `front-to-back`,
-`front-to-side`, `return-loss`, and `vswr`. `nec2c-metrics` measures all six at
-one frequency and also attaches the NEC2C result and radiation pattern. Easy
-mode knows whether each catalog metric is maximized or minimized and how its
-requirements are interpreted. Use the expert fitness and stage APIs for custom
-metrics or policies.
+`front-to-side`, `circularity`, `return-loss`, and `vswr`. `nec2c-metrics`
+measures all seven at one frequency and also attaches the NEC2C result and
+radiation pattern. `circularity` is the absolute signed circularity at the
+maximum-total-gain direction: 0 is linear and 1 is perfectly circular,
+regardless of handedness. Thus `#:optimize circularity` seeks perfect
+circularity, while `#:require ([circularity 0.94])` is approximately a 3 dB
+axial-ratio requirement. Easy mode knows whether each catalog metric is
+maximized or minimized and how its requirements are interpreted. Use the
+expert fitness and stage APIs for handedness-specific, angular-coverage, or
+other custom polarization policies.
+
+Each `nec2c-metrics` solver invocation has a 30-second timeout by default so a
+pathological geometry becomes a failed trial rather than stalling an automatic
+search indefinitely. Supply another positive number of seconds to adjust the
+ceiling, or `#f` to allow an unlimited run. Optimization progress prints and
+flushes each candidate before invoking the measurement, then appends either its
+metrics or its failure on the same line.
+
+At completion, easy mode prints an interpreted optimization report. It states
+how many successful trials satisfied every hard requirement, labels each
+requirement `PASS` or `FAIL` with its margin or shortfall, and explains whether
+the requested objective actually governed selection. If no feasible candidate
+was found, the reported model is explicitly identified as the least-violating
+compromise and the failed requirements are suggested for relaxation or further
+search. Selected numeric parameters within two percent of a search bound are
+also identified so the user can consider widening that bound. `#:silent? #t`
+suppresses this report along with the ordinary progress output.
 
 For example:
 

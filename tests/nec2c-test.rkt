@@ -511,8 +511,10 @@ REPORT
     ;; This is the path used by the easy optimizer; it must not require any
     ;; array-specific measurement boilerplate.
     (define easy-measurements
-      (nec2c-metrics 300 #:theta-step 90 #:phi-step 90))
+      (nec2c-metrics 300 #:theta-step 90 #:phi-step 90 #:timeout 10))
     (check-true (real? (metric-value easy-measurements 'realized-gain)))
+    (check-true
+     (<= 0.0 (metric-value easy-measurements 'circularity) 1.0))
     (check-= (metric-value easy-measurements 'return-loss)
              (apply min (map nec2c-active-feed-return-loss-db active-feeds))
              1e-4)))

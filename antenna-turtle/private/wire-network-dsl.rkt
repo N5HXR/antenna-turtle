@@ -12,7 +12,11 @@
     '(forward forwards back backward backwards left right up down))
 
   (define (name-expression value)
-    (if (identifier? value) #`'#,(syntax-e value) value))
+    (if (and (identifier? value)
+             (or (not (identifier-binding value))
+                 (syntax-local-value value (lambda () #f))))
+        #`'#,(syntax-e value)
+        value))
 
   (define (literal-direction value who stx)
     (unless (and (identifier? value)
@@ -219,13 +223,25 @@
        (raise-syntax-error 'coax "coax requires a shield-route body" stx))
      ;; The outermost coax normally supplies the generated input excitation.
      ;; A passive section uses `feed none` and is driven by an upstream line.
-     (define feed?
+     (define feed-settings
        (if (hash-has-key? values 'feed)
            (let ([value (hash-ref values 'feed)])
-             (literal value '(input none) 'coax stx
-                      "feed must be input or none")
-             (not (eq? (syntax-e value) 'none)))
-           #t))
+             (syntax-parse value
+               [mode:id
+                #:when (memq (syntax-e #'mode) '(input none))
+                (list (not (eq? (syntax-e #'mode) 'none)) #'1.0 #'0.0)]
+               [(mode:id amplitude:expr phase:expr)
+                #:when (eq? (syntax-e #'mode) 'input)
+                (list #t #'amplitude #'phase)]
+               [_
+                (raise-syntax-error
+                 'coax
+                 "feed must be input, none, or (input AMPLITUDE PHASE)"
+                 stx value)]))
+           (list #t #'1.0 #'0.0)))
+     (define feed? (car feed-settings))
+     (define feed-amplitude (cadr feed-settings))
+     (define feed-phase (caddr feed-settings))
      (define shield?
        (if (hash-has-key? values 'shield)
            (let ([value (hash-ref values 'shield)])
@@ -268,6 +284,8 @@
                   (hash-ref values 'input-gap)
                   (profile-value #'coax-spec-input-gap #'centimeter))
               #'#:feed? (if feed? #'#t #'#f)
+              #'#:feed-amplitude feed-amplitude
+              #'#:feed-phase feed-phase
               #'#:shield? (if shield? #'#t #'#f))
         (if (hash-has-key? values 'input-direction)
             (list #'#:input-direction
