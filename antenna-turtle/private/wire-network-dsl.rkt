@@ -12,11 +12,7 @@
     '(forward forwards back backward backwards left right up down))
 
   (define (name-expression value)
-    (if (and (identifier? value)
-             (or (not (identifier-binding value))
-                 (syntax-local-value value (lambda () #f))))
-        #`'#,(syntax-e value)
-        value))
+    (if (identifier? value) #`'#,(syntax-e value) value))
 
   (define (literal-direction value who stx)
     (unless (and (identifier? value)

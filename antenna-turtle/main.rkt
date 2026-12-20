@@ -329,18 +329,17 @@
       [_ descriptor]))
 
   (define (wire-port-name-expression value)
-    (if (and (identifier? value)
-             (or (not (identifier-binding value))
-                 (syntax-local-value value (lambda () #f))))
-        #`'#,(syntax-e value)
-        value))
+    (if (identifier? value) #`'#,(syntax-e value) value))
 
   (define (spread-port-expression direction distance descriptor whole-form)
     (define items (syntax->list descriptor))
-    (unless (and items (pair? items) (identifier? (car items)))
+    (unless (and items (pair? items))
       (raise-syntax-error
        'spread "expected (PORT-NAME setting value ...) after port" whole-form descriptor))
     (define name (car items))
+    (syntax-parse name
+      [_:expr (void)]
+      [_ (raise-syntax-error 'spread "expected a port name" whole-form name)])
     (define settings (cdr items))
     (when (odd? (length settings))
       (raise-syntax-error

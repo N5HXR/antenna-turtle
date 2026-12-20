@@ -1912,14 +1912,13 @@ Declares a named differential fixture segment for a NEC transmission line:
 turtle and `anchor end` puts the positive terminal there. Names are registered
 with the current model, survive nested `from-here` scopes, and can be used
 directly in `output` and `input` settings. The older expression form with
-`name` remains supported for programmatic models. A lexically bound name in an
-embedded `spread` port is evaluated rather than treated as a literal symbol:
+`name` remains supported for programmatic models. An embedded `spread` port accepts a
+bare identifier as a literal name or an expression that returns a name:
 
 ```racket
-(define port-name (format "antenna-~a" index))
 (with-wire
   (spread left driven-length
-          port (port-name gap feed-gap anchor center)))
+          port ((format "antenna-~a" index) gap feed-gap anchor center)))
 ```
 
 NEC export always emits the fixture with exactly one segment. `show-model`

@@ -1156,11 +1156,10 @@ For arrays, names may be computed and each generated coax input can carry its
 own excitation amplitude and phase:
 
 ```racket
-(define port-name (format "antenna-~a" index))
 (define antenna-port
   (with-wire
     (spread left driven-length
-            port (port-name gap feed-gap anchor center))))
+            port ((format "antenna-~a" index) gap feed-gap anchor center))))
 (coax name (format "coax-~a" index)
       type rg58
       output antenna-port
