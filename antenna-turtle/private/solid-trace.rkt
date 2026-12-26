@@ -6,7 +6,8 @@
          "solid-core.rkt"
          "solid-primitives.rkt")
 
-(provide call-with-traces)
+(provide call-with-traces call-with-transmission-line add-transmission-line-port
+         record-line-end!)
 
 (define current-trace-active? (make-parameter #f))
 (define tolerance 1e-10)
@@ -355,10 +356,334 @@
           (values (triangulate-outline outline) (list outline)))))
   (define (world point)
     (plus-scaled3 origin basis-u (px point) basis-v (py point)))
-  (add-sheet/world-polygons
-   name material
-   (map (lambda (polygon) (map world polygon)) polygons-2d)
-   (map (lambda (boundary) (map world boundary)) boundaries-2d)
-   (apply point3 normal)
-   #:precedence precedence #:thickness thickness
-   #:mesh-edges mesh-edges #:trace-width effective-width))
+  (define polygons (map (lambda (polygon) (map world polygon)) polygons-2d))
+  (define boundaries (map (lambda (boundary) (map world boundary)) boundaries-2d))
+  (define sheet-normal (apply point3 normal))
+  (define (register-trace trace-name trace-polygons trace-boundaries trace-normal)
+    (add-sheet/world-polygons
+     trace-name material trace-polygons trace-boundaries trace-normal
+     #:precedence precedence #:thickness thickness
+     #:mesh-edges mesh-edges #:trace-width effective-width))
+  (define trace (register-trace name polygons boundaries sheet-normal))
+  (define reflection (current-reflection-context))
+  (when reflection
+    (define anchor (reflection-context-anchor reflection))
+    (define plane-normal (reflection-context-normal reflection))
+    (define (mirror point)
+      (reflect-point-across-plane point anchor plane-normal))
+    (define (mirror-loop points)
+      ;; Reflection reverses winding relative to the reflected normal.
+      (reverse (map mirror points)))
+    (define (same-point? a b)
+      (andmap (lambda (delta) (<= (abs delta) tolerance))
+              (minus3 (point3-list a) (point3-list b))))
+    (define (same-loop? original mirrored)
+      (for/or ([start (in-list original)] [offset (in-naturals)]
+               #:when (same-point? start (first mirrored)))
+        (define-values (prefix suffix) (split-at original offset))
+        (define rotated (append suffix prefix))
+        (or (andmap same-point? rotated mirrored)
+            (andmap same-point? rotated
+                    (cons (first mirrored) (reverse (rest mirrored)))))))
+    (define mirrored-boundaries (map mirror-loop boundaries))
+    (unless (andmap same-loop? boundaries mirrored-boundaries)
+      (register-trace #f (map mirror-loop polygons) mirrored-boundaries
+                      (reflect-point-across-plane sheet-normal (point3 0 0 0)
+                                                  plane-normal))))
+  trace)
+
+(struct line-trace (start-width end-width offset height) #:transparent)
+(struct line-port-request (name impedance conductor position length) #:transparent)
+(define current-line-port-recorder (make-parameter #f))
+(define current-line-end-recorder (make-parameter #f))
+
+(define (record-line-end! who action)
+  (define record (current-line-end-recorder))
+  (unless record
+    (raise-user-error who "use inside a transmission-line form"))
+  (record who action)
+  (void))
+
+(define (add-transmission-line-port name #:impedance [impedance (model-impedance)]
+                                    #:conductor [conductor #f]
+                                    #:length [length #f])
+  (define record (current-line-port-recorder))
+  (unless record
+    (raise-user-error 'port "a direction is required outside a transmission-line form"))
+  (when length
+    (unless (and (real? length) (rational? length) (positive? length))
+      (raise-argument-error 'port "positive finite length" length)))
+  (record (line-port-request name impedance conductor (current-position)
+                             (and length (* length (current-geometry-scale)))))
+  (void))
+
+(define (stack-spacing origin normal)
+  (for/or ([sheet (in-list (reverse (model-sheets)))])
+    (define spacing (pcb-stack-ground-spacing sheet))
+    (and spacing
+         (let* ([corners (map point3-list (planar-sheet-points sheet))]
+                [base (first corners)]
+                [delta (minus3 origin base)])
+           (and (near-number? (dot3 delta normal) spacing)
+                ;; A pcb-stack ground is a rectangle. Test its two edge axes.
+                (for/and ([corner (in-list (list (second corners) (last corners)))])
+                  (define edge (minus3 corner base))
+                  (define along (dot3 delta edge))
+                  (<= (- tolerance) along (+ (dot3 edge edge) tolerance)))
+                spacing)))))
+
+(define (shift-line-path points path-directions offset)
+  (define (shift point direction)
+    (p+ point (p* (left-normal direction) offset)))
+  (if (zero? offset)
+      points
+      (append
+       (list (shift (first points) (first path-directions)))
+       (for/list ([p (in-list (drop-right (rest points) 1))]
+                  [before (in-list path-directions)]
+                  [after (in-list (rest path-directions))])
+         (line-intersection p before offset after offset))
+       (list (shift (last points) (last path-directions))))))
+
+(define (line-outline trace points path-directions taper?)
+  (define start (/ (line-trace-start-width trace) 2))
+  (define end (/ (line-trace-end-width trace) 2))
+  (define shifted (shift-line-path points path-directions (line-trace-offset trace)))
+  (if (not taper?)
+      (open-outline shifted path-directions start 'miter 4)
+      (let ([side (left-normal (first path-directions))])
+        (list (p+ (first shifted) (p* side start))
+              (p+ (last shifted) (p* side end))
+              (p- (last shifted) (p* side end))
+              (p- (first shifted) (p* side start))))))
+
+(define (call-with-transmission-line kind widths separation thunk #:spacing [spacing #f])
+  (define who
+    (case kind
+      [(microstrip) 'with-microstrip]
+      [(tapered) 'with-tapered-pair]
+      [(broadside) 'with-broadside-pair]
+      [(differential) 'with-differential-pair]
+      [(coupled) 'with-coupled-lines]))
+  (when (or (current-trace-active?) (current-wire-active?) (current-reflection-context))
+    (raise-user-error who "a transmission line requires its own unreflected trace path"))
+  (for ([width (in-list widths)])
+    (unless (and (real? width) (rational? width) (positive? width))
+      (raise-argument-error who "positive finite trace width" width)))
+  (for ([distance (in-list (filter values (list separation spacing)))])
+    (unless (and (real? distance) (rational? distance) (positive? distance))
+      (raise-argument-error who "positive finite spacing or gap" distance)))
+  (define scale (current-geometry-scale))
+  (define transform (current-turtle-affine-transform who))
+  (define origin (map last transform))
+  (define basis-u (normalize3 (column transform 0)))
+  (define basis-v (normalize3 (column transform 1)))
+  (define normal (normalize3 (column transform 2)))
+  (unless (axis-aligned-normal? normal)
+    (raise-user-error who "the line plane must align with XY, XZ, or YZ"))
+  (define scaled-widths (map (lambda (width) (* width scale)) widths))
+  (define gap (and (memq kind '(differential coupled)) (* separation scale)))
+  (define height
+    (case kind
+      [(differential) 0]
+      [else
+       (or (and spacing (* spacing scale))
+           (stack-spacing origin normal)
+           (raise-user-error who "supply spacing or start on a pcb-stack (use spacing for a separate ground plane)"))]))
+  (define traces
+    (case kind
+      [(microstrip)
+       (list (line-trace (first scaled-widths) (first scaled-widths) 0 0))]
+      [(broadside)
+       (list (line-trace (first scaled-widths) (first scaled-widths) 0 0)
+             (line-trace (first scaled-widths) (first scaled-widths) 0 (- height)))]
+      [(tapered)
+       (list (line-trace (second scaled-widths) (fourth scaled-widths) 0 0)
+             (line-trace (first scaled-widths) (third scaled-widths) 0 (- height)))]
+      [else
+       (for/list ([width (in-list scaled-widths)] [sign '(1 -1)])
+         (line-trace width width (* sign (/ (+ width gap) 2)) 0))]))
+  (define (world point [z 0])
+    (apply point3
+           (for/list ([o (in-list origin)] [u (in-list basis-u)]
+                      [v (in-list basis-v)] [n (in-list normal)])
+             (+ o (* (px point) u) (* (py point) v) (* z n)))))
+  (define (project point)
+    (define offset (minus3 (point3-list point) origin))
+    (unless (near-number? (dot3 offset normal) 0)
+      (raise-user-error who "movement left the transmission-line plane"))
+    (p2 (dot3 offset basis-u) (dot3 offset basis-v)))
+  (define path (list (p2 0 0)))
+  (define requests '())
+  (define terminal #f)
+  (define (record-end who action)
+    (when terminal
+      (raise-user-error who "the line already has an endpoint action"))
+    (when (and (eq? action 'short) (not (memq kind '(microstrip broadside tapered))))
+      (raise-user-error who "short requires microstrip, a broadside pair, or a tapered pair"))
+    (when (and (eq? action 'z0) (eq? kind 'coupled))
+      (raise-user-error who "z0 requires a line with a single port geometry"))
+    (set! terminal (cons who action)))
+  (define (record-event event . args)
+    (when (and terminal (memq event '(move turn)))
+      (raise-user-error (car terminal) "place the endpoint action after the last move and turn"))
+    (case event
+      [(move) (set! path (cons (project (second args)) path))]
+      [(from-here push pop with-wire)
+       (raise-user-error who "branching or wire construction is not supported inside a line")]
+      [else (void)]))
+  (parameterize ([current-trace-active? #t]
+                 [current-turtle-event-handler record-event]
+                 [current-line-end-recorder record-end]
+                 [current-line-port-recorder
+                  (lambda (request) (set! requests (cons request requests)))])
+    (thunk))
+  (define points (simplify-collinear
+                  (remove-consecutive-duplicates (reverse path)) #f))
+  (unless (and (>= (length points) 2)
+               (not (near-p2? (first points) (last points))))
+    (raise-user-error who "an open path with nonzero length is required"))
+  (when (and (eq? kind 'tapered) (not (= (length points) 2)))
+    (raise-user-error who "a taper requires a straight path"))
+  (validate-simple-path! points #f)
+  (define path-directions (directions points #f))
+  (define (world-vector direction)
+    (map - (point3-list (world direction)) origin))
+  (define short-normal
+    (and terminal (eq? (cdr terminal) 'short)
+         (world-vector (last path-directions))))
+  (when (and short-normal (not (axis-aligned-normal? short-normal)))
+    (raise-user-error 'terminate-line "the last segment must follow an axis for the short sheet"))
+  (define (prepare-port request [termination? #f])
+    (define feature (if termination? 'terminate-line 'port))
+    (define p (project (line-port-request-position request)))
+    (define segments
+      (for/list ([a (in-list points)] [b (in-list (rest points))]
+                 #:when (on-segment? a p b))
+        (cons a b)))
+    (unless (= (length segments) 1)
+      (raise-user-error feature
+                        (if termination?
+                            "place the termination on a straight section, away from a bend"
+                            "place a line port on a straight section, away from a bend")))
+    (define segment (first segments))
+    (define a (car segment))
+    (define b (cdr segment))
+    (define segment-length (length2 (p- b a)))
+    (define tangent (unit (p- b a)))
+    (define side (left-normal tangent))
+    (define conductor (line-port-request-conductor request))
+    (when (and conductor (not (eq? kind 'coupled)))
+      (raise-user-error 'port "conductor is only used within with-coupled-lines"))
+    (when (and (eq? kind 'coupled) (not conductor))
+      (raise-user-error 'port "specify conductor left or right for a coupled-line port"))
+    (define selected
+      (case conductor
+        [(left) (list (first traces))]
+        [(right) (list (second traces))]
+        [else traces]))
+    (define station (length2 (p- p a)))
+    (define (width-at trace position)
+      (+ (line-trace-start-width trace)
+         (* (/ position segment-length)
+            (- (line-trace-end-width trace) (line-trace-start-width trace)))))
+    (define nominal
+      (apply min (map (lambda (trace) (width-at trace station)) selected)))
+    (define at-start? (near-number? station 0))
+    (define at-end? (near-number? station segment-length))
+    (define native? (and (eq? kind 'microstrip) (not termination?)))
+    (define requested-length (line-port-request-length request))
+    (when (and requested-length (not native?))
+      (raise-user-error 'port "length applies only to ports in with-microstrip"))
+    (define reference-offset (and native? (or requested-length 0.005)))
+    (when native?
+      (unless (or (near-p2? p (first points)) (near-p2? p (last points)))
+        (raise-user-error 'port "microstrip port ~a must be at a line endpoint"
+                          (line-port-request-name request)))
+      (unless (> (- segment-length reference-offset) tolerance)
+        (raise-user-error
+         'port "microstrip port ~a needs a straight section longer than its ~a mm reference offset; available ~a mm"
+         (line-port-request-name request) (* reference-offset 1000) (* segment-length 1000))))
+    (define edge-coupled? (eq? kind 'differential))
+    (define axial-length
+      (if native?
+          0
+          (min (if edge-coupled? nominal height)
+               (if (or at-start? at-end?) segment-length
+                   (* 2 (min station (- segment-length station)))))))
+    (define half-length (/ axial-length 2))
+    (define center-station
+      (cond [at-start? (or reference-offset half-length)]
+            [at-end? (- segment-length (or reference-offset half-length))]
+            [else station]))
+    (define width
+      (for/fold ([w nominal]) ([trace (in-list selected)])
+        (min w (width-at trace (- center-station half-length))
+             (width-at trace (+ center-station half-length)))))
+    (define center
+      (world (p+ (p+ a (p* tangent center-station))
+                 (p* side (if conductor (line-trace-offset (first selected)) 0)))
+             (if edge-coupled? 0 (- (/ height 2)))))
+    (define inward-sign (if (and native? at-end?) -1 1))
+    (define placement
+      (map list (world-vector (p* tangent inward-sign))
+           (world-vector (p* side inward-sign)) normal (point3-list center)))
+    (define direction (if edge-coupled? 'left 'up))
+    (define terminal-gap (/ (if edge-coupled? gap height) scale))
+    (define terminal-width (/ axial-length scale))
+    (define terminal-depth (if edge-coupled? 0 (/ width scale)))
+    (lambda (signal-sheet)
+      (if termination?
+          (add-lumped-element direction
+                              #:resistance (line-port-request-impedance request)
+                              #:placement placement
+                              #:gap terminal-gap
+                              #:width terminal-width
+                              #:depth terminal-depth
+                              #:line-termination? #t)
+          (add-lumped-port direction
+                           #:name (line-port-request-name request)
+                           #:impedance (line-port-request-impedance request)
+                           #:placement placement
+                           #:gap terminal-gap
+                           #:width terminal-width
+                           #:depth terminal-depth
+                           #:microstrip (and native? (list reference-offset segment-length
+                                                           (planar-sheet-name signal-sheet)))))))
+  (define ports (map prepare-port (reverse requests)))
+  (define termination
+    (and terminal (eq? (cdr terminal) 'z0)
+         (prepare-port (line-port-request #f (model-impedance) #f (world (last points)) #f)
+                       #t)))
+  (define sheets
+    (for/list ([trace (in-list traces)])
+      (define outline (line-outline trace points path-directions (eq? kind 'tapered)))
+      (define (on-layer p) (world p (line-trace-height trace)))
+      (add-sheet/world-polygons
+       #f (current-solid-material)
+       (map (lambda (polygon) (map on-layer polygon)) (triangulate-outline outline))
+       (list (map on-layer outline)) (apply point3 normal)
+       #:trace-width (min (line-trace-start-width trace) (line-trace-end-width trace))
+       #:taper-spacing (and (eq? kind 'tapered) height))))
+  (for ([register (in-list ports)]) (register (first sheets)))
+  (when terminal
+    (cond
+      [termination (termination (first sheets))]
+      [short-normal
+       (define endpoint (last points))
+       (define side
+         (p* (left-normal (last path-directions))
+             (/ (apply min (map line-trace-end-width traces)) 2)))
+       (define right (p- endpoint side))
+       (define left (p+ endpoint side))
+       (define bridge
+         (list (world right (- height)) (world left (- height))
+               (world left) (world right)))
+       (add-sheet/world-polygons #f pec
+                                 (list bridge) (list bridge)
+                                 (apply point3 short-normal)
+                                 #:precedence (add1 (or (planar-sheet-priority (first sheets)) 10))
+                                 #:mesh-edges 'exact
+                                 #:line-short? #t)]
+      [else ((cdr terminal))]))
+  sheets)

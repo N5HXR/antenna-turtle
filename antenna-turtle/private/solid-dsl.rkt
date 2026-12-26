@@ -5,6 +5,7 @@
          (except-in "solid-core.rkt" dielectric conductor)
          (only-in "material.rkt" make-conductor)
          "solid-primitives.rkt"
+         (only-in "solid-trace.rkt" add-transmission-line-port)
          "solid-csg.rkt"
          "solid-csg-dsl.rkt"
          "stl-import.rkt"
@@ -221,14 +222,14 @@
     [(_ (~datum rect) old-name:id setting ...)
      #:when (not (memq (syntax-e #'old-name)
                        '(name size length width material priority precedence
-                              mesh-edges thickness)))
+                              mesh-edges thickness anchor)))
      (raise-syntax-error
       'sheet "positional names are not supported; use name VALUE" stx #'old-name)]
     [(_ (~datum rect) setting ...)
      (define values
        (settings 'sheet stx #'(setting ...)
                  '(name size length width material priority precedence
-                        mesh-edges thickness)
+                        mesh-edges thickness anchor)
                  "expected sheet setting/value pairs"))
      (define size (hash-ref values 'size #f))
      (define length (hash-ref values 'length #f))
@@ -251,12 +252,14 @@
             #,@(material-keywords values)
             #,@(precedence-keywords values)
             #,@(optional-keyword values 'thickness #'#:thickness)
+            #,@(anchor-keywords values)
             #:mesh-edges #,mesh)
          #`(add-rect-sheet
             #,requested-name #,length #,width
             #,@(material-keywords values)
             #,@(precedence-keywords values)
             #,@(optional-keyword values 'thickness #'#:thickness)
+            #,@(anchor-keywords values)
             #:mesh-edges #,mesh))]
     [(_ old-name:id setting ...)
      #:when (not (memq (syntax-e #'old-name)
@@ -294,6 +297,19 @@
 
 (define-syntax (port stx)
   (syntax-parse stx
+    [(_ (~datum name) name setting ...)
+     (define options
+       (settings 'port stx #'(setting ...) '(impedance conductor length)
+                 "expected impedance, conductor, or length setting/value pairs"))
+     (define conductor
+       (and (hash-has-key? options 'conductor)
+            (literal-expression (hash-ref options 'conductor) '(left right)
+                                'port stx "conductor must be left or right")))
+     #`(add-transmission-line-port
+        #,(name-expression #'name)
+        #,@(optional-keyword options 'impedance #'#:impedance)
+        #,@(optional-keyword options 'length #'#:length)
+        #,@(if conductor (list #'#:conductor conductor) '()))]
     [(_ direction:id setting ...)
      (unless (memq (syntax-e #'direction) valid-directions)
        (raise-syntax-error 'port "expected a turtle direction" stx #'direction))

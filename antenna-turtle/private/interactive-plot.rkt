@@ -1,8 +1,8 @@
 #lang racket/base
 
 ;; Racket Plot's public mouse callback replaces its built-in zoom handler.
-;; This wrapper instead observes right-button events at the containing canvas,
-;; leaving every left-button event to the plot snip unchanged.
+;; The containing canvas handles the data cursor and filters idle pointer
+;; motion. The plot snip still handles left-button zoom gestures.
 
 (require racket/class
          racket/format
@@ -75,8 +75,11 @@
          (update-data-cursor event)]
         ;; Leave the most recent label pinned when the button is released.
         [(eq? event-type 'right-up) (void)]
-        ;; Plot receives left-button events exactly as before, retaining its
-        ;; click-and-drag zoom and click-to-unzoom behavior.
+        ;; Plot shows its centered zoom instructions on mouse motion with
+        ;; no left button held. Forward the motion only during a zoom drag.
+        [(and (eq? event-type 'motion)
+              (not (send event get-left-down)))
+         (void)]
         [else (super on-event event)]))
 
     (super-new [parent parent]

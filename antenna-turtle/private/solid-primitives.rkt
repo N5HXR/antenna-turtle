@@ -2,8 +2,10 @@
 
 (require racket/list
          (prefix-in m: manifold)
+         (only-in "core.rkt" move-vector-local current-geometry-scale)
          "solid-core.rkt"
-         "nec2c-dielectric.rkt")
+         "nec2c-dielectric.rkt"
+         (for-syntax racket/base syntax/parse))
 
 (provide
  current-solid-material
@@ -14,7 +16,9 @@
  add-solid-cylinder
  add-solid-capsule
  add-rect-sheet
- add-rect-sheet/size)
+ add-rect-sheet/size
+ pcb-stack
+ pcb-stack-ground-spacing)
 
 ;; High-level constructors supply material context without changing the
 ;; low-level body/sheet API. Materials are immutable and safe to share.
@@ -87,6 +91,34 @@
                #:material material #:precedence precedence
                #:metal-thickness metal-thickness #:anchor anchor))
 
+(define-syntax (pcb-stack stx)
+  (syntax-parse stx
+    [(_ ground:expr substrate:expr (~datum size) dimensions:expr)
+     #'(build-pcb-stack ground substrate dimensions)]))
+
+(define pcb-ground-spacings (make-weak-hasheq))
+
+(define (pcb-stack-ground-spacing sheet)
+  (hash-ref pcb-ground-spacings sheet #f))
+
+(define (build-pcb-stack ground substrate size)
+  (unless (and (em-material? ground)
+               (memq (em-material-kind ground) '(conductor pec)))
+    (raise-argument-error 'pcb-stack "conductor or PEC material" ground))
+  (unless (and (em-material? substrate)
+               (eq? (em-material-kind substrate) 'dielectric))
+    (raise-argument-error 'pcb-stack "dielectric material" substrate))
+  (define dimensions (dimension-list 'pcb-stack size 3))
+  (define length (first dimensions))
+  (define width (second dimensions))
+  (define height (third dimensions))
+  (define body
+    (add-cuboid #f length width height #:material substrate #:anchor 'bottom))
+  (define ground-sheet (add-rect-sheet #f length width #:material ground))
+  (hash-set! pcb-ground-spacings ground-sheet (* height (current-geometry-scale)))
+  (move-vector-local 0 0 height)
+  body)
+
 (define (add-solid-sphere name radius
                           #:material [material (current-solid-material)]
                           #:precedence [precedence #f]
@@ -140,17 +172,31 @@
                         #:material [material (current-solid-material)]
                         #:precedence [precedence #f]
                         #:thickness [thickness #f]
+                        #:anchor [anchor 'center]
                         #:mesh-edges [mesh-edges #f])
   (positive-finite 'sheet length "length")
   (positive-finite 'sheet width "width")
   (define half-length (/ length 2))
   (define half-width (/ width 2))
+  (define-values (center-x center-y)
+    (case anchor
+      [(center) (values 0 0)]
+      [(forward forwards front) (values (- half-length) 0)]
+      [(back backward backwards rear) (values half-length 0)]
+      [(left) (values 0 (- half-width))]
+      [(right) (values 0 half-width)]
+      [else
+       (raise-argument-error
+        'sheet "(or/c 'center 'forward 'forwards 'front 'back 'backward 'backwards 'rear 'left 'right)"
+        anchor)]))
+  (define x-min (- center-x half-length))
+  (define x-max (+ center-x half-length))
+  (define y-min (- center-y half-width))
+  (define y-max (+ center-y half-width))
   (add-sheet
    name material
-   (list (list (- half-length) (- half-width))
-         (list half-length (- half-width))
-         (list half-length half-width)
-         (list (- half-length) half-width))
+   (list (list x-min y-min) (list x-max y-min)
+         (list x-max y-max) (list x-min y-max))
    #:precedence (effective-precedence material precedence)
    #:thickness thickness
    #:mesh-edges mesh-edges))
@@ -159,9 +205,11 @@
                              #:material [material (current-solid-material)]
                              #:precedence [precedence #f]
                              #:thickness [thickness #f]
+                             #:anchor [anchor 'center]
                              #:mesh-edges [mesh-edges #f])
   (define dimensions (dimension-list 'sheet size 2))
   (add-rect-sheet name (first dimensions) (second dimensions)
                   #:material material #:precedence precedence
                   #:thickness thickness
+                  #:anchor anchor
                   #:mesh-edges mesh-edges))

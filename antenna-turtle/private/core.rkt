@@ -12,7 +12,7 @@
  ;; Antenna arithmetic.
  frequency->wavelength wavelength->frequency model-wavelength
  paraboloid cylinder dome bowl catenary
- span frequency-retuning-scale
+ span rescale frequency-retuning-scale
 
  ;; Model data, useful to tooling and tests.
  (struct-out point3)
@@ -50,6 +50,7 @@
  set-wire-edge-maximum-segment-length!
  (struct-out reflection-context)
  current-reflection-context
+ reflect-point-across-plane
  current-turtle-affine-transform current-geometry-scale
  set-wire-diameter-for-geometry!
  current-turtle-event-handler
@@ -678,6 +679,10 @@
   (ensure-real 'span length "length")
   (ensure-positive-real 'span unit "unit")
   (/ length unit))
+
+(define (rescale length)
+  (ensure-real 'rescale length "length")
+  (/ length (current-geometry-scale)))
 
 (define (frequency-retuning-scale observed-frequency-megahertz
                                     target-frequency-megahertz)

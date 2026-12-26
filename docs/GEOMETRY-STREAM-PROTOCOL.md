@@ -198,7 +198,15 @@ geometry has already been placed.
   a concave trace; boundaries preserve the meaningful authored outlines.
 - `port.add` carries `id`, `name`, `impedance_ohms`, `center_m`, `direction`,
   `transverse_u`, `transverse_v`, `gap_m`, `width_m`, `depth_m`, `priority`,
-  and `placement_transform`.
+  and `placement_transform`. A contextual microstrip port also carries
+  `kind: "microstrip"`, `feed_center_m`, `reference_offset_m`, and
+  `signal_sheet_id` (the `id` of its signal sheet). Its `center_m` locates
+  the measurement plane, and `feed_center_m` locates the excitation plane.
+  The `transverse_u` vector points inward along the line, `transverse_v`
+  spans the trace, and `direction` points from return to signal.
+  Use `depth_m` across the trace and `gap_m` between layers to draw both planes.
+  The longitudinal `width_m` is zero for this port. Lumped ports omit these
+  additional fields.
 - `lumped.add` carries the same center, frame, dimensions, priority, and
   placement data as a port, plus nullable `resistance_ohms`, `inductance_h`,
   and `capacitance_f`, its `topology`, and whether terminal `caps` are enabled.

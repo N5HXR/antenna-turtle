@@ -49,7 +49,7 @@
     "current-wire-coating" "set-coating-experimental"
     "coating-experimental?"
     "frequency->wavelength" "wavelength->frequency" "model-wavelength"
-    "span" "frequency-retuning-scale" "paraboloid" "dome" "bowl"
+    "span" "rescale" "frequency-retuning-scale" "paraboloid" "dome" "bowl"
     "catenary" "circular-wire-mesh" "circular-shielded-reflector"
     "wire-off" "wire-on" "here" "goto"
     "pen-up" "pen-down" "forward" "forwards"
@@ -61,12 +61,22 @@
     "model-vertices" "model-edges" "wire-used" "edge-length"
     "edge-segment-count"
     "export-nec2c" "export-mmana" "export-matlab"
-    "export-matlab-loft" "write-s1p" "show-model" "show-solid-model" "build-model"
+    "export-matlab-loft" "export-stl" "write-s1p" "show-model" "show-solid-model" "build-model"
     "add-body" "add-sheet" "add-lumped-port" "add-lumped-element" "clear-bodies"
     "model-bodies" "model-sheets" "model-ports" "model-components"
     "validate-solid-scene!"
     "make-dielectric" "make-conductor" "conducting-sheet-material"
     "material-default-precedence" "read-stl-solid" "mesh-point"
+    "add-mesh-plane" "pcb-stack-ground-spacing"
+    "field-capture" "field-slice" "openems-auto-report"
+    "surface-current-profile" "write-surface-current-csv"
+    "show-surface-current-profile" "show-surface-current-comparison"
+    "auto-optimize" "auto-optimization-summary" "explain-auto-optimization"
+    "easy-optimization-plan" "nec2c-metrics"
+    "optimization-best" "optimization-best-candidate" "optimization-best-measurements" "optimization-progress"
+    "optimization-trial-table" "display-optimization-trial-table"
+    "optimization-convergence-data" "optimization-tradeoff-data"
+    "show-optimization-convergence" "show-optimization-tradeoff"
     "derive-simulation-profile" "radiation-pattern"
     "power-budget" "format-power-budget" "display-power-budget"
     "measurement-frequencies" "measurement-frequency-range" "measurement-ports"
@@ -125,15 +135,16 @@
 
 (defconst antenna-turtle--macros
   '("model" "move" "point" "spread" "feed" "turn" "reflect"
-    "radial-repeat"
+    "radial-repeat" "stanza"
     "wire-port" "transmission-line" "two-port-y" "ideal-transformer" "coax"
     "wire-coating" "with-wire-coating"
     "with-wire" "with-points" "from-here" "with-scale" "with-max-length" "with-warp"
     "with-surface" "with-pen" "with-push" "with-material" "with-body"
-    "with-traces"
+    "with-traces" "pixelize" "with-microstrip" "with-broadside-pair" "with-tapered-pair"
+    "with-differential-pair" "with-coupled-lines" "terminate-line" "at-line-end" "with-optimizer" "track" "best" "optimize"
     "union" "difference" "intersect" "hull" "scale"
-    "body" "sheet" "port" "lumped-element" "dielectric" "conductor" "mesh-plane"
-    "cuboid" "sphere" "cylinder" "capsule" "stl" "simulate"
+    "body" "sheet" "port" "electric-dipole-source" "lumped-element" "dielectric" "conductor" "mesh-plane"
+    "cuboid" "pcb-stack" "sphere" "cylinder" "capsule" "stl" "simulate"
     "loop" "return" "return-from"))
 
 (defconst antenna-turtle--loop-clauses
@@ -163,10 +174,11 @@
     "radius" "diameter" "segments" "name" "er" "ur"
     "relative-permittivity" "relative-permeability" "loss-tangent"
     "loss-frequency" "conductivity" "sheet-thickness" "thickness" "metal-thickness"
-    "gap" "depth" "path" "join" "miter-limit"
+    "gap" "depth" "path" "join" "miter-limit" "spacing"
+    "amplitude" "phase"
     "resistance" "inductance" "capacitance" "topology" "caps"
     "engine" "sweep" "profile" "octave" "keep-artifacts" "progress"
-    "record-radiation" "record-fields" "dry-run" "timeout"))
+    "record-radiation" "record-fields" "dry-run" "timeout" "quiet"))
 
 ;; Settings of the wire-network DSL.  As with the solid settings, these are
 ;; highlighted only in their declaration forms so identifiers such as `name`,
@@ -179,7 +191,8 @@
 
 (defconst antenna-turtle--pairwise-forms
   '("body" "with-body" "with-traces" "wire-coating" "with-wire-coating"
-    "sheet" "port" "lumped-element" "dielectric" "conductor" "cuboid" "sphere" "cylinder"
+    "with-microstrip" "with-broadside-pair" "with-tapered-pair" "with-coupled-lines"
+    "sheet" "port" "electric-dipole-source" "lumped-element" "dielectric" "conductor" "cuboid" "pcb-stack" "sphere" "cylinder"
     "capsule" "stl" "simulate"))
 
 (defconst antenna-turtle--wire-pairwise-forms
@@ -192,7 +205,7 @@
 
 (defconst antenna-turtle--solid-values
   '("pec" "silver" "copper" "gold" "aluminum" "brass" "steel"
-    "air" "fr4" "ptfe" "teflon"
+    "air" "fr4" "matte-pla" "ptfe" "teflon"
     "rogers-4003c" "rogers-4350b" "rogers-5880"
     "rect" "exact" "metal" "local" "world" "xy" "xz" "yz"
     "origin" "top" "bottom" "front" "start" "center" "end"
@@ -323,6 +336,9 @@
      0 'antenna-turtle-direction-face)
     (,(regexp-opt antenna-turtle--contextual-keywords 'symbols)
      0 'antenna-turtle-loop-clause-face)
+    (,(concat "#:" (regexp-opt '("trough-sheets" "trough-width" "trough-depth"
+                                  "port-taper-width" "port-taper-length")) "\\_>")
+     0 'font-lock-builtin-face)
     (antenna-turtle--solid-contextual-keyword-matcher
      0 'antenna-turtle-loop-clause-face)
     (antenna-turtle--wire-contextual-keyword-matcher
@@ -348,9 +364,11 @@
 
 (defun antenna-turtle--buffer-p ()
   "Return non-nil when the current buffer uses #lang antenna-turtle."
-  (save-excursion
-    (goto-char (point-min))
-    (looking-at-p "[[:space:]]*#lang[ \t]+antenna-turtle\\_>")))
+  (save-restriction
+    (widen)
+    (save-excursion
+      (goto-char (point-min))
+      (looking-at-p "[[:space:]]*#lang[ \t]+antenna-turtle\\(?:[ \t\r]\\|$\\)"))))
 
 (defun antenna-turtle--pairwise-indent (&rest arguments)
   "Indent a pair-wise DSL continuation two spaces past its opening form.
@@ -372,6 +390,14 @@ with INDENT-POINT first, so accept both documented conventions."
     (with-material . 1)
     (with-body . 1)
     (with-traces . 1)
+    (pixelize . 1)
+    (with-microstrip . antenna-turtle--pairwise-indent)
+    (with-broadside-pair . antenna-turtle--pairwise-indent)
+    (with-tapered-pair . antenna-turtle--pairwise-indent)
+    (with-differential-pair . 2)
+    (with-coupled-lines . antenna-turtle--pairwise-indent)
+    (at-line-end . 0)
+    (with-optimizer . 1)
     (union . 0)
     (difference . 0)
     (intersect . 0)
@@ -396,6 +422,8 @@ with INDENT-POINT first, so accept both documented conventions."
     (body . 1)
     (sheet . antenna-turtle--pairwise-indent)
     (port . 1)
+    (electric-dipole-source . 1)
+    (export-stl . 1)
     (lumped-element . 1)
     (dielectric . 0)
     (conductor . 0)
@@ -404,6 +432,8 @@ with INDENT-POINT first, so accept both documented conventions."
     (cylinder . 1)
     (capsule . 1)
     (stl . 1)
+    (pcb-stack . 2)
+    (stanza . antenna-turtle--pairwise-indent)
     (simulate . 0))
   "Body indentation rules shared by Scheme Mode and Racket Mode.")
 
@@ -419,31 +449,84 @@ names are all specific to the Antenna Turtle DSL."
     ;; installed, and is its documented indentation extension point when it is.
     (put (car rule) 'racket-indent-function (cdr rule))))
 
-(defun antenna-turtle-setup ()
-  "Add Antenna Turtle editing support to the current source buffer.
 
-Do nothing unless the buffer begins with `#lang antenna-turtle`."
+(declare-function racket-send-region "racket-repl" (start end))
+
+(defun antenna-turtle--stanza-at-end ()
+  "Return the bounds of a stanza whose closing delimiter is at point."
+  (save-excursion
+    (save-match-data
+      (catch 'stanza
+        (dolist (end (list (and (eq (char-after) ?\)) (1+ (point)))
+                           (and (eq (char-before) ?\)) (point))))
+          (let ((start (and end (ignore-errors (scan-sexps end -1)))))
+            (when start
+              (goto-char start)
+              (when (and (looking-at "(\\s-*stanza\\_>")
+                         (not (nth 8 (syntax-ppss start))))
+                (throw 'stanza (cons start end))))))))))
+
+(defun antenna-turtle-eval-stanza ()
+  "Evaluate the stanza ending at point in the sketch's Racket REPL."
   (interactive)
-  (when (antenna-turtle--buffer-p)
-    (antenna-turtle--install-indentation-rules)
-    ;; Removing first makes the command safe to rerun interactively.
-    (font-lock-remove-keywords nil antenna-turtle-font-lock-keywords)
-    (font-lock-add-keywords nil antenna-turtle-font-lock-keywords 'prepend)
-    (when font-lock-mode
-      (font-lock-flush)
-      (font-lock-ensure))))
+  (let ((bounds (antenna-turtle--stanza-at-end)))
+    (unless bounds
+      (user-error "Place point at the closing parenthesis of a stanza"))
+    (racket-send-region (car bounds) (cdr bounds))))
+
+(defvar antenna-turtle--stanza-keys-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c C-e")
+                '(menu-item "" antenna-turtle-eval-stanza
+                            :filter (lambda (command)
+                                      (when (antenna-turtle--stanza-at-end)
+                                        command))))
+    map))
+
+(define-minor-mode antenna-turtle--stanza-keys-mode
+  "Evaluate a stanza with C-c C-e at its closing parenthesis."
+  :lighter nil)
+
+(defvar-local antenna-turtle--installed-keywords nil
+  "Additional font-lock keywords installed in this buffer.")
+
+(defun antenna-turtle--refresh-font-lock (&rest _change)
+  "Update Antenna Turtle font lock when the language declaration changes."
+  (let ((keywords (when (antenna-turtle--buffer-p)
+                    antenna-turtle-font-lock-keywords)))
+    (unless (equal keywords antenna-turtle--installed-keywords)
+      (when antenna-turtle--installed-keywords
+        (font-lock-remove-keywords nil antenna-turtle--installed-keywords))
+      (when keywords
+        (antenna-turtle--install-indentation-rules)
+        (font-lock-add-keywords nil keywords 'prepend))
+      (antenna-turtle--stanza-keys-mode
+       (if (and keywords (derived-mode-p 'racket-mode 'racket-hash-lang-mode))
+           1 -1))
+      (setq antenna-turtle--installed-keywords keywords)
+      (save-restriction
+        (widen)
+        (font-lock-flush)))))
+
+(defun antenna-turtle-setup ()
+  "Add Antenna Turtle editing support when this buffer uses its language."
+  (interactive)
+  ;; A new file enters its major mode before the user types the #lang line.
+  (add-hook 'after-change-functions #'antenna-turtle--refresh-font-lock nil t)
+  (antenna-turtle--refresh-font-lock))
 
 (defalias 'antenna-turtle-scheme-setup #'antenna-turtle-setup)
 
 (add-hook 'scheme-mode-hook #'antenna-turtle-setup)
 (add-hook 'racket-mode-hook #'antenna-turtle-setup)
+(add-hook 'racket-hash-lang-mode-hook #'antenna-turtle-setup)
 
 ;; Loading this helper after visiting a source file should not require the user
 ;; to re-enter either major mode merely to install and refresh its font lock.
 (dolist (buffer (buffer-list))
   (with-current-buffer buffer
     (when (or (derived-mode-p 'scheme-mode)
-              (derived-mode-p 'racket-mode))
+              (derived-mode-p 'racket-mode 'racket-hash-lang-mode))
       (antenna-turtle-setup))))
 
 (provide 'antenna-turtle-emacs)

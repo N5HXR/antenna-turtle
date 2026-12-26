@@ -267,6 +267,26 @@
       (check-equal? (hash-ref port-payload 'gap_m) 0.1)
       (check-equal? (hash-ref port-payload 'direction) '(0 0 1))
 
+      (check-false (hash-has-key? port-payload 'kind))
+      (from-here
+        (with-scale millimeters
+          (move up 1.6)
+          (with-microstrip 4.5 spacing 1.6
+            (move forward 20)
+            (port name launch length 7))))
+      (define microstrip-messages (read-through-type input 'port.add))
+      (define microstrip-payload
+        (geometry-stream-message-payload (last microstrip-messages)))
+      (check-equal? (hash-ref microstrip-payload 'kind) "microstrip")
+      (check-= (first (hash-ref microstrip-payload 'feed_center_m)) 0.020 1e-12)
+      (check-= (first (hash-ref microstrip-payload 'center_m)) 0.013 1e-12)
+      (check-= (hash-ref microstrip-payload 'reference_offset_m) 0.007 1e-12)
+      (check-= (first (hash-ref microstrip-payload 'transverse_u)) -1 1e-12)
+      (check-equal? (hash-ref microstrip-payload 'signal_sheet_id)
+                    (hash-ref (geometry-stream-message-payload
+                               (message-of-type microstrip-messages 'sheet.add))
+                              'id))
+
       (lumped-element forward name load resistance 50
                       gap 0.1 size '(0.2 0.3))
       (define lumped-payload
@@ -305,6 +325,16 @@
       (define replacement (read-through-snapshot second-input))
       (for ([type '(solid.add sheet.add port.add lumped.add source.add)])
         (check-not-false (message-of-type replacement type)))
+      (define reconnected-microstrip
+        (for/first ([message (in-list (messages-of-type replacement 'port.add))]
+                    #:when (equal? (hash-ref (geometry-stream-message-payload message)
+                                             'kind #f)
+                                   "microstrip"))
+          (geometry-stream-message-payload message)))
+      (check-not-false reconnected-microstrip)
+      (for ([key '(feed_center_m center_m reference_offset_m signal_sheet_id)])
+        (check-equal? (hash-ref reconnected-microstrip key)
+                      (hash-ref microstrip-payload key)))
       (check-equal?
        (length (filter (lambda (message)
                          (eq? 'mesh-constraint.add

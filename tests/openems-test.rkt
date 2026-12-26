@@ -253,11 +253,20 @@
       (model title "Ideal source" frequency 900)
       (electric-dipole-source up
         name ideal-dipole length (/ wavelength 100) amplitude 2)
+      (define sweep-output (open-output-string))
+      (define sweep-errors (open-output-string))
       (define result
-        (openems-sweep 850 950
-                       #:octave mock-octave
-                       #:progress? #f
-                       #:keep-artifacts? #t))
+        (parameterize ([current-output-port sweep-output]
+                       [current-error-port sweep-errors])
+          (begin0
+            (openems-sweep 850 950
+                           #:octave mock-octave
+                           #:progress? #f
+                           #:quiet? #t
+                           #:keep-artifacts? #t)
+            (displayln "caller output"))))
+      (check-equal? (get-output-string sweep-output) "caller output\n")
+      (check-equal? (get-output-string sweep-errors) "")
       (check-true (openems-source-result? result))
       (check-equal? (openems-source-result-source-name result) 'ideal-dipole)
       (define run (openems-source-result-run result))
@@ -1081,6 +1090,49 @@
           (check-= a b 1e-12))))
     (lambda () (delete-file mock-octave) (clear-bodies))))
 
+(test-case "OpenEMS emits native microstrip ports with inward reference planes"
+  (reset-model!)
+  (with-scale millimeters
+    (pcb-stack copper matte-pla size '(60 25 1.6))
+    (with-microstrip 4.5
+      (port name input)
+      (move forward 26)
+      (port name output length 10)))
+  (define mock-octave (make-temporary-file "mock-octave~a"))
+  (display-to-file "#!/bin/sh\nexit 7\n" mock-octave #:exists 'truncate)
+  (file-or-directory-permissions mock-octave #o755)
+  (dynamic-wind
+    void
+    (lambda ()
+      (define failure
+        (with-handlers ([exn:fail:openems? values])
+          (openems-sweep 2300 2500 #:octave mock-octave #:quiet? #t #:progress? #f)
+          #f))
+      (check-true (exn:fail:openems? failure))
+      (define run (exn:fail:openems-run-info failure))
+      (define artifacts (openems-run-info-artifacts run))
+      (dynamic-wind
+        void
+        (lambda ()
+          (define driver (file->string (openems-artifacts-driver-path artifacts)))
+          (check-equal? (length (regexp-match* #rx"AddMSLPort[(]" driver)) 4)
+          (check-false (regexp-match? #rx"AddLumpedPort[(]" driver))
+          (check-regexp-match #rx"'MeasPlaneShift', 0[.]0050" driver)
+          (check-regexp-match #rx"'MeasPlaneShift', 0[.]0100" driver)
+          (check-regexp-match #rx"'RefImpedance', 50[.]0" driver)
+          (define manifest (openems-run-info-manifest run))
+          (define ports (hash-ref manifest 'ports))
+          (for ([port (in-list ports)] [ref '(0.005 0.016)] [feed '(0 0.026)])
+            (check-equal? (hash-ref port 'kind) "microstrip")
+            (check-= (first (hash-ref port 'reference_center_m)) ref 1e-12)
+            (check-= (first (hash-ref port 'feed_center_m)) feed 1e-12))
+          (define critical-x (hash-ref (hash-ref manifest 'mesh) 'critical_x))
+          (for ([x (in-list '(0.0042 0.005 0.0058 0.0152 0.016 0.0168))])
+            (check-true (ormap (lambda (value) (< (abs (- x value)) 1e-12))
+                               critical-x))))
+        (lambda () (openems-close! artifacts))))
+    (lambda () (delete-file mock-octave) (clear-bodies))))
+
 (test-case "OpenEMS rejects a rotated frame in a multiport model"
   (reset-model!)
   (model frequency 915)
@@ -1378,3 +1430,95 @@
   (openems-close! estimate)
   (delete-file mock-octave)
   (clear-wires))
+
+(test-case "taper refinement spans the return and fringe without crowding a fixed plane"
+  (reset-model!)
+  (model frequency 2420)
+  (with-scale millimeters
+    (cuboid material matte-pla size '(90 60 1.6) anchor bottom)
+    (move back 45 up 1.6)
+    (from-here
+      (move left 8.32)
+      (mesh-plane xz))
+    (with-tapered-pair 13.47 4.49 4.4 4.4 spacing 1.6
+      (port name feed)
+      (move forward 60))
+    (with-broadside-pair 4.4 spacing 1.6 (move forward 10)))
+  (define mock (make-temporary-file "mock-octave-taper~a"))
+  (dynamic-wind
+    (lambda ()
+      (call-with-output-file mock #:exists 'truncate
+        (lambda (out) (display "#!/bin/sh\nexit 0\n" out)))
+      (file-or-directory-permissions mock #o755))
+    (lambda ()
+      (define failure
+        (with-handlers ([exn:fail:openems? values])
+          (openems-sweep 2000 3000 #:octave mock #:progress? #f)
+          #f))
+      (check-true (exn:fail:openems? failure))
+      (define run (exn:fail:openems-run-info failure))
+      (dynamic-wind
+        void
+        (lambda ()
+          (define manifest (openems-run-info-manifest run))
+          (define mesh (hash-ref manifest 'mesh))
+          (define staircases (hash-ref manifest 'solver_tapers))
+          (check-equal? (length staircases) 2)
+          (define top-boxes (hash-ref (first staircases) 'boxes_m))
+          (define bottom-boxes (hash-ref (second staircases) 'boxes_m))
+          (check-true (> (length bottom-boxes) (length top-boxes)))
+          (define (box-width box) (- (second (second box)) (second (first box))))
+          (check-= (box-width (first bottom-boxes)) 0.01347 1e-10)
+          (check-= (box-width (last bottom-boxes)) 0.0044 1e-10)
+          (for ([a (in-list bottom-boxes)] [b (in-list (rest bottom-boxes))])
+            (check-= (first (second a)) (first (first b)) 1e-12)
+            (check-true (>= (box-width a) (box-width b))))
+          (check-equal? (length (planar-sheet-points (second (model-sheets)))) 4)
+          (define driver (file->string (openems-artifacts-driver-path
+                                        (openems-run-info-artifacts run))))
+          (check-regexp-match #rx"AddBox\\(CSX, 'sheet_2'" driver)
+          (check-false (regexp-match? #rx"AddPolygon\\(CSX, 'sheet_2'" driver))
+          (define lines (hash-ref mesh 'critical_y))
+          (define band (filter (lambda (y) (<= -0.008336 y 0.008336)) lines))
+          (check-= (first band) -0.008335 1e-10)
+          (check-= (last band) 0.00832 1e-10)
+          (for ([a (in-list band)] [b (in-list (rest band))])
+            (check-true (<= 0.00006 (- b a) (+ (/ 0.0016 3) 1e-10)))))
+        (lambda () (openems-close! (openems-run-info-artifacts run)))))
+    (lambda ()
+      (delete-file mock)
+      (clear-bodies))))
+
+(test-case "OpenEMS writes a broadside endpoint short as a native PEC face"
+  (reset-model!)
+  (model frequency 2420)
+  (with-scale millimeters
+    (with-broadside-pair 3.66 spacing 1.6
+      (port name feed)
+      (move forward 44.13)
+      (terminate-line short)))
+  (define mock (make-temporary-file "mock-octave-line-short~a"))
+  (dynamic-wind
+    (lambda ()
+      (call-with-output-file mock #:exists 'truncate
+        (lambda (out) (display "#!/bin/sh\nexit 0\n" out)))
+      (file-or-directory-permissions mock #o755))
+    (lambda ()
+      (define failure
+        (with-handlers ([exn:fail:openems? values])
+          (openems-sweep 2200 2700 #:octave mock #:progress? #f)
+          #f))
+      (check-true (exn:fail:openems? failure))
+      (define run (exn:fail:openems-run-info failure))
+      (dynamic-wind
+        void
+        (lambda ()
+          (define driver
+            (file->string (openems-artifacts-driver-path (openems-run-info-artifacts run))))
+          (check-regexp-match #rx"AddMetal\\(CSX, 'sheet_3'\\)" driver)
+          (check-regexp-match #rx"AddBox\\(CSX, 'sheet_3'" driver)
+          (check-equal? (hash-ref (openems-run-info-manifest run) 'solver_tapers) '()))
+        (lambda () (openems-close! (openems-run-info-artifacts run)))))
+    (lambda ()
+      (delete-file mock)
+      (clear-bodies))))

@@ -1266,6 +1266,8 @@
 (define (show-s-parameter-magnitude result #:legend? [legend? (list? result)])
   (cond
     [(list? result) (show-s-parameter-comparison result #:legend? legend?)]
+    [(openems-predicate? 'openems-sweep-result? result)
+     (show-return-loss-sweep result #:legend? legend?)]
     [(s2p-sweep? result)
      (show-s-parameter-comparison (list (sweep-case "Touchstone" result))
                                   #:legend? legend?)]

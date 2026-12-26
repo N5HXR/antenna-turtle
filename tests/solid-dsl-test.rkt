@@ -20,6 +20,34 @@
         [expected-coordinate (in-list expected)])
     (check-= actual-coordinate expected-coordinate epsilon)))
 
+(test-case "pcb-stack places a scaled substrate and ground and advances locally"
+  (reset-model!)
+  (define evaluations 0)
+  (define substrate
+    (with-scale millimeters
+      (move forward 10 up 3)
+      (turn-x 90)
+      (pcb-stack copper matte-pla
+                 size (begin
+                        (set! evaluations (add1 evaluations))
+                        (list 80 20 1.6)))))
+  (check-equal? evaluations 1)
+  (check-equal? (model-bodies) (list substrate))
+  (check-equal? (solid-body-material substrate) matte-pla)
+  (define-values (minimum maximum) (body-bounds substrate))
+  (check-point~= minimum '(-0.030 -0.0016 -0.007))
+  (check-point~= maximum '(0.050 0 0.013))
+  (check-equal? (length (model-sheets)) 1)
+  (define ground (first (model-sheets)))
+  (check-equal? (planar-sheet-material ground) copper)
+  (check-equal? (length (planar-sheet-points ground)) 4)
+  (for ([point (in-list (planar-sheet-points ground))])
+    (check-= (point3-y point) 0 1e-12)
+    (check-= (abs (- (point3-x point) 0.010)) 0.040 1e-12)
+    (check-= (abs (- (point3-z point) 0.003)) 0.010 1e-12))
+  (check-point~= (point->list (current-position)) '(0.010 -0.0016 0.003))
+  (clear-bodies))
+
 (test-case "with-traces sweeps orthogonal and arbitrary planar paths"
   (reset-model!)
   (define orthogonal
@@ -50,6 +78,40 @@
   (check-true
    (andmap (lambda (polygon) (= (length polygon) 3))
            (planar-sheet-polygons diagonal)))
+  (clear-bodies))
+
+(test-case "reflect mirrors trace outlines and keeps their material and settings"
+  (reset-model!)
+  (define calls 0)
+  (define original
+    (with-scale millimeters
+      (move left 12 up 2)
+      (reflect left
+        (set! calls (add1 calls))
+        (move left 5.5)
+        (with-traces 10 name arm material copper thickness 0.05 mesh-edges exact
+          (move forward 30)
+          (move left 12)))))
+  (check-equal? calls 1)
+  (check-equal? (length (model-sheets)) 2)
+  (define mirrored (second (model-sheets)))
+  (check-eq? original (first (model-sheets)))
+  (check-not-equal? (planar-sheet-name original) (planar-sheet-name mirrored))
+  (check-equal? (planar-sheet-material mirrored) copper)
+  (check-equal? (planar-sheet-thickness mirrored) (planar-sheet-thickness original))
+  (check-equal? (planar-sheet-mesh-edges mirrored) 'exact)
+  (check-equal? (planar-sheet-trace-width mirrored) (planar-sheet-trace-width original))
+  (for ([point (in-list (reverse (planar-sheet-points original)))]
+        [copy (in-list (planar-sheet-points mirrored))])
+    (check-point~= (point->list copy)
+                   (list (point3-x point) (- 0.024 (point3-y point)) (point3-z point))))
+  (check-point~= (point->list (current-position)) '(0.030 0.0295 0.002))
+  (clear-bodies))
+
+(test-case "reflect registers a symmetric trace only once"
+  (reset-model!)
+  (reflect left (with-traces 2 (move forward 5)))
+  (check-equal? (length (model-sheets)) 1)
   (clear-bodies))
 
 (test-case "with-traces closes loops and rejects branching and off-plane motion"
@@ -194,6 +256,37 @@
   (check-point~= maximum '(0.001 0.002 0.003))
   (check-equal? (solid-body-priority placed) 12)
   (m:solid-close! source)
+  (clear-bodies))
+
+(test-case "rectangle anchors place the chosen edge in the turtle frame"
+  (reset-model!)
+  (define (extents sheet)
+    (define points (planar-sheet-points sheet))
+    (append-map (lambda (coordinate)
+                  (define values (map coordinate points))
+                  (list (apply min values) (apply max values)))
+                (list point3-x point3-y point3-z)))
+  (with-scale millimeters
+    (for ([entry (in-list '((center    -5  5 -2  2)
+                            (forward -10  0 -2  2)
+                            (forwards -10 0 -2  2)
+                            (front   -10  0 -2  2)
+                            (back      0 10 -2  2)
+                            (backward  0 10 -2  2)
+                            (backwards 0 10 -2  2)
+                            (rear      0 10 -2  2)
+                            (left     -5  5 -4  0)
+                            (right    -5  5  0  4)))])
+      (define anchor (first entry))
+      (define rect (sheet rect size '(10 4) anchor (values anchor)))
+      (check-point~= (extents rect) (map (lambda (n) (/ n 1000)) (append (rest entry) '(0 0)))))
+    (move up 2)
+    (turn left 90)
+    (define rotated (sheet rect length 10 width 4 anchor back))
+    (check-point~= (extents rotated) '(-0.002 0.002 0 0.01 0.002 0.002))
+    (check-point~= (point->list (current-position)) '(0 0 0.002))
+    (check-exn #rx"sheet: contract violation"
+               (lambda () (sheet rect size '(10 4) anchor top))))
   (clear-bodies))
 
 (test-case "cuboid anchors use turtle-relative bounding-box faces"
@@ -534,3 +627,241 @@
   (check-equal? (lumped-port-width automatic-port) (/ (model-wavelength) 1000))
   (check-equal? (lumped-port-depth automatic-port) (/ (model-wavelength) 1000))
   (clear-bodies))
+
+(test-case "transmission-line ports fit the local conductors and preserve the turtle path"
+  (reset-model!)
+  (with-scale millimeters
+    (with-tapered-pair 14 4.49 4.4 4.4 spacing 1.6
+      (port name feed)
+      (move forward 60))
+    (with-broadside-pair 4.4 spacing 1.6
+      (move forward 9.5)
+      (port name near-end)
+      (move forward 0.5)))
+  (check-point~= (point->list (current-position)) '(0.07 0 0))
+  (check-equal? (length (model-sheets)) 4)
+  (define feed (first (model-ports)))
+  (check-equal? (lumped-port-name feed) 'feed)
+  (check-point~= (point->list (lumped-port-start feed)) '(0.0008 0 -0.0016))
+  (check-point~= (point->list (lumped-port-stop feed)) '(0.0008 0 0))
+  (check-= (lumped-port-width feed) 0.0016 1e-12)
+  (check-= (lumped-port-depth feed) 0.0044876 1e-12)
+  (define near-end (second (model-ports)))
+  (check-= (point3-x (lumped-port-center near-end)) 0.0695 1e-12)
+  (check-= (lumped-port-width near-end) 0.001 1e-12)
+  (check-= (lumped-port-depth near-end) 0.0044 1e-12)
+  (for ([taper (in-list (take (model-sheets) 2))]
+        [lead (in-list (drop (model-sheets) 2))])
+    (define (at-joint sheet)
+      (sort (for/list ([p (in-list (planar-sheet-points sheet))]
+                      #:when (< (abs (- (point3-x p) 0.06)) 1e-12))
+              (point3-y p)) <))
+    (check-equal? (length (at-joint taper)) 2)
+    (check-point~= (at-joint taper) (at-joint lead)))
+  (clear-bodies))
+
+(test-case "PCB stack, coupled-line and edge-coupled ports connect the specified terminals"
+  (reset-model!)
+  (with-scale millimeters
+    (pcb-stack copper matte-pla size (list 100 80 1.6))
+    (with-microstrip 4.49
+      (port name launch)
+      (move forward 10))
+    (with-coupled-lines 2 3 1
+      (port name right-feed conductor right)
+      (move forward 10)
+      (port name left-feed conductor left))
+    (with-differential-pair 2 1
+      (move forward 5)
+      (port name differential impedance 100)
+      (move forward 5)))
+  (define ports (model-ports))
+  (check-equal? (map lumped-port-name ports)
+                '(launch right-feed left-feed differential))
+  (for ([p (in-list (take ports 3))]
+        [y '(0 -0.002 0.0015)]
+        [along '(0 0.0016 0.0016)]
+        [across '(0.00449 0.003 0.002)])
+    (check-= (lumped-port-width p) along 1e-12)
+    (check-= (lumped-port-depth p) across 1e-12)
+    (check-= (point3-y (lumped-port-center p)) y 1e-12)
+    (check-= (point3-z (lumped-port-start p)) 0 1e-12)
+    (check-= (point3-z (lumped-port-stop p)) 0.0016 1e-12))
+  (define differential (last ports))
+  (check-point~= (point->list (lumped-port-start differential)) '(0.025 -0.0005 0.0016))
+  (check-point~= (point->list (lumped-port-stop differential)) '(0.025 0.0005 0.0016))
+  (check-equal? (lumped-port-impedance differential) 100)
+  (check-exn #rx"direction is required" (lambda () (port name outside)))
+  (clear-bodies))
+
+(test-case "microstrip port offsets point inward and must fit before a bend"
+  (reset-model!)
+  (with-scale millimeters
+    (with-microstrip 4.5 spacing 1.6
+      (port name input)
+      (move forward 26)
+      (port name output length 10)))
+  (define input (first (model-ports)))
+  (define output (second (model-ports)))
+  (for ([port (in-list (list input output))]
+        [distance '(0.005 0.010)]
+        [reference-x '(0.005 0.016)]
+        [feed-x '(0 0.026)])
+    (check-true (microstrip-port? port))
+    (check-= (microstrip-port-reference-offset port) distance 1e-12)
+    (check-= (point3-x (lumped-port-center port)) reference-x 1e-12)
+    (check-= (point3-x (port-feed-center port)) feed-x 1e-12))
+  (reset-model!)
+  ;; The default is 5 mm even when the model's drawing unit is meters.
+  (with-scale meters
+    (with-microstrip 0.0045 spacing 0.0016
+      (port name feed)
+      (move forward 0.026)))
+  (check-= (microstrip-port-reference-offset (first (model-ports))) 0.005 1e-12)
+  (reset-model!)
+  (with-scale millimeters
+    (check-exn #rx"straight section longer"
+               (lambda ()
+                 (with-microstrip 4.5 spacing 1.6
+                   (port name feed)
+                   (move forward 5)
+                   (turn left 90)
+                   (move forward 10))))
+    (check-exn #rx"must be at a line endpoint"
+               (lambda ()
+                 (with-microstrip 4.5 spacing 1.6
+                   (move forward 8)
+                   (port name feed)
+                   (move forward 8))))
+    (check-exn #rx"positive finite length"
+               (lambda ()
+                 (with-microstrip 4.5 spacing 1.6
+                   (port name feed length 0)
+                   (move forward 26)))))
+  (check-equal? (model-ports) '())
+  (clear-bodies))
+
+(test-case "broadside short spans the final section at the registered endpoint"
+  (reset-model!)
+  (with-scale millimeters
+    (with-broadside-pair 3.66 spacing 1.6
+      (port name feed)
+      (move forward 12)
+      (turn left 90)
+      (move forward 5)
+      (terminate-line short)))
+  (check-equal? (length (model-ports)) 1)
+  (check-equal? (length (model-sheets)) 3)
+  (define bridge (last (model-sheets)))
+  (check-equal? (planar-sheet-mesh-edges bridge) 'exact)
+  (for ([point (in-list (planar-sheet-points bridge))]
+        [expected (in-list '((0.01383 0.005 -0.0016) (0.01017 0.005 -0.0016)
+                             (0.01017 0.005 0) (0.01383 0.005 0)))])
+    (check-point~= (point->list point) expected))
+  (validate-solid-scene!))
+
+(test-case "microstrip short bridges the top trace to the existing ground"
+  (reset-model!)
+  (with-material copper
+    (with-scale millimeters
+      (pcb-stack copper matte-pla size '(60 25 1.6))
+      (with-microstrip 4.5
+        (port name feed)
+        (move forward 24)
+        (terminate-line short))))
+  (check-equal? (length (model-sheets)) 3)
+  (check-equal? (length (model-ports)) 1)
+  (check-equal? (model-components) '())
+  (define bridge (last (model-sheets)))
+  (check-true (short-planar-sheet? bridge))
+  (check-equal? (planar-sheet-material bridge) pec)
+  (check-equal? (planar-sheet-mesh-edges bridge) 'exact)
+  (for ([point (in-list (planar-sheet-points bridge))]
+        [expected (in-list '((0.024 -0.00225 0) (0.024 0.00225 0)
+                             (0.024 0.00225 0.0016) (0.024 -0.00225 0.0016)))])
+    (check-point~= (point->list point) expected))
+  (validate-solid-scene!))
+
+(test-case "a z0 termination uses the endpoint port geometry and the model impedance"
+  (reset-model!)
+  (model impedance 75)
+  (with-scale millimeters
+    (pcb-stack copper matte-pla size '(30 20 1.6))
+    (with-microstrip 4
+      (port name feed)
+      (move back 10)
+      (terminate-line z0)))
+  (check-equal? (map lumped-port-name (model-ports)) '(feed))
+  (define load (first (model-components)))
+  (check-true (line-termination? load))
+  (check-equal? (lumped-component-resistance load) 75)
+  (check-point~= (point->list (lumped-component-center load)) '(-0.0092 0 0.0008))
+  (check-point~= (point->list (lumped-component-direction load)) '(0 0 1))
+  (check-= (lumped-component-gap load) 0.0016 1e-12)
+  (check-= (lumped-component-width load) 0.0016 1e-12)
+  (check-= (lumped-component-depth load) 0.004 1e-12)
+  (validate-solid-scene!)
+  (reset-model!)
+  (with-scale millimeters
+    (with-differential-pair 2 1
+      (move forward 10)
+      (terminate-line z0)))
+  (define differential-load (first (model-components)))
+  (check-point~= (point->list (lumped-component-center differential-load)) '(0.009 0 0))
+  (check-= (lumped-component-gap differential-load) 0.001 1e-12)
+  (check-= (lumped-component-depth differential-load) 0 1e-12))
+
+(test-case "pixelize shares a fixed raster grid across sheets and retains openings"
+  (reset-model!)
+  (with-scale millimeters
+    (move forward 1)
+    (pixelize 2
+      (with-material copper
+        (from-here
+          (turn left 45)
+          (with-traces 6 name diagonal (move forward 12)))
+        (from-here
+          (move up 1.6)
+          (sheet name triangle points '((0 0) (6 0) (0 6))))
+        (with-traces 2 name loop
+          (move forward 8)
+          (move left 8)
+          (move back 8)
+          (move right 8))))
+    (sheet rect name unsnapped size '(3 3)))
+  (define sheets (model-sheets))
+  (check-equal? (map planar-sheet-name sheets) '(diagonal triangle loop unsnapped))
+  (for* ([sheet (in-list (take sheets 3))]
+         [loop (in-list (append (planar-sheet-polygons sheet) (planar-sheet-boundaries sheet)))]
+         [point (in-list loop)])
+    (define x (/ (- (point3-x point) 0.001) 0.002))
+    (define y (/ (point3-y point) 0.002))
+    (check-= x (round x) 1e-10)
+    (check-= y (round y) 1e-10)
+    (check-= (point3-z point) (if (eq? (planar-sheet-name sheet) 'triangle) 0.0016 0) 1e-12))
+  (check-equal? (length (planar-sheet-boundaries (third sheets))) 2)
+  (check-equal? (planar-sheet-material (first sheets)) copper)
+  (check-= (apply min (map point3-x (planar-sheet-points (last sheets)))) -0.0005 1e-12)
+  (check-exn #rx"positive finite pitch" (lambda () (pixelize 0 (void)))))
+
+(test-case "endpoint attachments use independent trace paths and the final turtle pose"
+  (reset-model!)
+  (with-scale millimeters
+    (with-broadside-pair 4 spacing 1.6
+      (move forward 12)
+      (at-line-end
+        (check-equal? (length (model-sheets)) 2)
+        (from-here
+          (move down 1.6)
+          (with-traces 2 (move left 10))))))
+  (check-equal? (length (model-sheets)) 3)
+  (check-point~= (point->list (current-position)) '(0.012 0 0))
+  (check-exn #rx"use inside a transmission-line form"
+             (lambda () (terminate-line short)))
+  (check-exn #rx"after the last move"
+             (lambda ()
+               (with-scale millimeters
+                 (with-broadside-pair 4 spacing 1.6
+                   (move forward 10)
+                   (terminate-line short)
+                   (move forward 1))))))

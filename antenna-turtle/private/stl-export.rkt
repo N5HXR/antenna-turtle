@@ -77,7 +77,7 @@
             (list (if (= world-axis normal) start 0)))))
 
 (define (port-extent port coordinate)
-  (define center (* meters->millimeters (coordinate (lumped-port-center port))))
+  (define center (* meters->millimeters (coordinate (port-feed-center port))))
   (define radius
     (* (/ meters->millimeters 2)
        (+ (* (abs (coordinate (lumped-port-transverse-u port))) (lumped-port-width port))
@@ -164,31 +164,21 @@
     (raise-user-error 'export-stl "no top-facing ports abut a single board edge"))
   tapered)
 
-(define (cut-foil-troughs board selection width depth port-taper-width port-taper-length)
-  (define-values (minimum maximum) (m:solid-bounds board))
-  (define faces (board-faces minimum maximum))
-  (define top (first faces))
+(define (select-trough-sheets selection)
   (define sheets (model-sheets))
-  (define selected
-    (if (eq? selection 'auto)
-        (filter conductive-sheet? sheets)
-        (for/list ([name (in-list selection)])
-          (define sheet
-            (or (findf (lambda (sheet) (equal? name (planar-sheet-name sheet))) sheets)
-                (raise-user-error 'export-stl "no planar sheet named ~a" name)))
-          (unless (conductive-sheet? sheet)
-            (raise-user-error 'export-stl "sheet ~a must be conductive" name))
-          (unless (ormap (lambda (face) (sheet-on-face? sheet face)) faces)
-            (raise-user-error 'export-stl "sheet ~a must lie on an exterior face plane of the body" name))
-          sheet)))
-  (define face-sheets
-    (for/list ([face (in-list faces)])
-      (filter (lambda (sheet)
-                (and (sheet-on-face? sheet face)
-                     (sheet-overlaps-face-bounds? sheet face minimum maximum)))
-              selected)))
-  (when (andmap null? face-sheets)
-    (raise-user-error 'export-stl "no conductive sheets found on the body's exterior faces"))
+  (if (eq? selection 'auto)
+      (filter conductive-sheet? sheets)
+      (for/list ([name (in-list selection)])
+        (define sheet
+          (or (findf (lambda (sheet) (equal? name (planar-sheet-name sheet))) sheets)
+              (raise-user-error 'export-stl "no planar sheet named ~a" name)))
+        (unless (conductive-sheet? sheet)
+          (raise-user-error 'export-stl "sheet ~a must be conductive" name))
+        sheet)))
+
+(define (cut-foil-troughs board faces face-sheets width depth port-taper-width port-taper-length)
+  (define-values (minimum maximum) (m:solid-bounds board))
+  (define top (first faces))
   (when (and port-taper-width (null? (first face-sheets)))
     (raise-user-error 'export-stl "port tapers require conductive sheets on the top face"))
   (define sections '())
@@ -237,6 +227,7 @@
       (for-each m:cross-section-close! sections))))
 
 (define (export-stl path #:body [name #f]
+                    #:bodies [body-names #f]
                     #:trough-sheets [trough-sheets '()]
                     #:trough-width [trough-width 0.4]
                     #:trough-depth [trough-depth 0.25]
@@ -246,6 +237,11 @@
     (raise-argument-error 'export-stl "path-string?" path))
   (unless (or (not name) (symbol? name))
     (raise-argument-error 'export-stl "(or/c symbol? #f)" name))
+  (unless (or (not body-names) (eq? body-names 'all)
+              (and (list? body-names) (pair? body-names) (andmap symbol? body-names)))
+    (raise-argument-error 'export-stl "(or/c #f 'all (non-empty-listof symbol?))" body-names))
+  (when (and name body-names)
+    (raise-user-error 'export-stl "use either #:body or #:bodies"))
   (unless (or (eq? trough-sheets 'auto)
               (and (list? trough-sheets)
                    (andmap (lambda (name) (or (symbol? name) (string? name))) trough-sheets)))
@@ -259,33 +255,61 @@
       (raise-arguments-error 'export-stl "expected a positive finite dimension in millimeters"
                              keyword dimension)))
   (define bodies (model-bodies))
-  (define body
+  (define (find-body name)
+    (or (findf (lambda (body) (eq? (solid-body-name body) name)) bodies)
+        (raise-user-error 'export-stl "no solid body named ~a" name)))
+  (define selected-bodies
     (cond
-      [name
-       (or (for/first ([body (in-list bodies)]
-                       #:when (eq? (solid-body-name body) name))
-             body)
-           (raise-user-error 'export-stl "no solid body named ~a" name))]
+      [name (list (find-body name))]
+      [(list? body-names) (map find-body (remove-duplicates body-names))]
       [(null? bodies) (raise-user-error 'export-stl "the model has no solid bodies")]
-      [(null? (cdr bodies)) (car bodies)]
-      [else (raise-user-error 'export-stl "use #:body to select a solid from this model")]))
-  ;; Model solids use meters. Slicers normally read unitless STL as millimeters.
-  (define scaled (m:scale (solid-body-solid body) meters->millimeters))
+      [(or (eq? body-names 'all) (null? (cdr bodies))) bodies]
+      [else (raise-user-error 'export-stl
+                             "use #:body to select a solid or #:bodies 'all to export every solid")]))
+  (define owned '())
+  (define (own solid)
+    (unless (memq solid owned) (set! owned (cons solid owned)))
+    solid)
   (dynamic-wind
     void
     (lambda ()
+      ;; Model solids use meters. Slicers normally read unitless STL as millimeters.
+      (define scaled
+        (for/list ([body (in-list selected-bodies)])
+          (own (m:scale (solid-body-solid body) meters->millimeters))))
       (define printable
-        (if (null? trough-sheets)
-            scaled
-            (cut-foil-troughs scaled trough-sheets trough-width trough-depth
-                              port-taper-width port-taper-length)))
-      (dynamic-wind
-        void
-        (lambda ()
-          (call-with-atomic-output-file path
-            (lambda (out _temporary-path)
-              (m:write-stl printable out))))
-        (lambda ()
-          (unless (eq? printable scaled) (m:solid-close! printable)))))
-    (lambda () (m:solid-close! scaled)))
+        (cond
+          [(null? trough-sheets) scaled]
+          [else
+           (define selected (select-trough-sheets trough-sheets))
+           (define matched (make-hasheq))
+           (define cut-boards
+             (for/list ([board (in-list scaled)])
+               (define-values (minimum maximum) (m:solid-bounds board))
+               (define faces (board-faces minimum maximum))
+               (define face-sheets
+                 (for/list ([face (in-list faces)])
+                   (for/list ([sheet (in-list selected)]
+                              #:when (and (sheet-on-face? sheet face)
+                                          (sheet-overlaps-face-bounds? sheet face minimum maximum)))
+                     (hash-set! matched sheet #t)
+                     sheet)))
+               (if (andmap null? face-sheets)
+                   board
+                   (own (cut-foil-troughs board faces face-sheets trough-width trough-depth
+                                          port-taper-width port-taper-length)))))
+           (unless (eq? trough-sheets 'auto)
+             (for ([sheet (in-list selected)] #:unless (hash-has-key? matched sheet))
+               (raise-user-error 'export-stl
+                                 "sheet ~a must overlap an exterior face of a selected body"
+                                 (planar-sheet-name sheet))))
+           (when (zero? (hash-count matched))
+             (raise-user-error 'export-stl "no conductive sheets found on the body's exterior faces"))
+           cut-boards]))
+      (define combined
+        (if (null? (cdr printable)) (car printable) (own (apply m:union printable))))
+      (call-with-atomic-output-file path
+        (lambda (out _temporary-path)
+          (m:write-stl combined out))))
+    (lambda () (for-each m:solid-close! owned)))
   path)

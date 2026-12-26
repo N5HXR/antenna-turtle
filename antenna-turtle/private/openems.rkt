@@ -98,7 +98,7 @@
 
 (struct exported-sheet
   (name material priority points-2d transform minimum maximum mesh-edges thickness
-        polygons-2d boundaries-2d trace-width)
+        polygons-2d boundaries-2d trace-width taper-spacing short?)
   #:transparent)
 
 (struct exported-mesh-constraint
@@ -264,18 +264,25 @@
      identity-rigid-transform]))
 
 (define (transform-port port transform)
-  (lumped-port
-   (lumped-port-name port)
-   (lumped-port-impedance port)
-   (apply point3 (transform-point transform (lumped-port-center port)))
-   (apply point3 (transform-vector transform (lumped-port-direction port)))
-   (apply point3 (transform-vector transform (lumped-port-transverse-u port)))
-   (apply point3 (transform-vector transform (lumped-port-transverse-v port)))
-   (lumped-port-gap port)
-   (lumped-port-width port)
-   (lumped-port-depth port)
-   (lumped-port-priority port)
-   (lumped-port-placement-transform port)))
+  (define fields
+    (list
+     (lumped-port-name port)
+     (lumped-port-impedance port)
+     (apply point3 (transform-point transform (lumped-port-center port)))
+     (apply point3 (transform-vector transform (lumped-port-direction port)))
+     (apply point3 (transform-vector transform (lumped-port-transverse-u port)))
+     (apply point3 (transform-vector transform (lumped-port-transverse-v port)))
+     (lumped-port-gap port)
+     (lumped-port-width port)
+     (lumped-port-depth port)
+     (lumped-port-priority port)
+     (lumped-port-placement-transform port)))
+  (if (microstrip-port? port)
+      (apply microstrip-port
+             (append fields (list (microstrip-port-reference-offset port)
+                                  (microstrip-port-straight-length port)
+                                  (microstrip-port-signal-sheet port))))
+      (apply lumped-port fields)))
 
 (define (transform-source source transform)
   (impressed-source
@@ -288,7 +295,7 @@
    (impressed-source-placement-transform source)))
 
 (define (transform-component component transform)
-  (lumped-component
+  ((if (line-termination? component) line-termination lumped-component)
    (lumped-component-name component)
    (lumped-component-resistance component)
    (lumped-component-inductance component)
@@ -1014,7 +1021,10 @@
                     (planar-sheet-mesh-edges sheet)
                     (planar-sheet-thickness sheet)
                     polygons-2d boundaries-2d
-                    (planar-sheet-trace-width sheet))))
+                    (planar-sheet-trace-width sheet)
+                    (and (tapered-planar-sheet? sheet)
+                         (tapered-planar-sheet-spacing sheet))
+                    (short-planar-sheet? sheet))))
 
 (define (geometry-minimum geometry)
   (if (exported-body? geometry)
@@ -1460,36 +1470,59 @@
          (list-ref (first segment) axis))
        =)))
 
-(define (port-boundary-coincident-with-metal-edge?
-         geometry port axis coordinate)
-  (define-values (port-minimum port-maximum) (port-bounds port))
+(define (boundary-coincident-with-metal-edge?
+         geometry minimum maximum axis coordinate)
   (for/or ([sheet (in-list (metal-edge-sheets geometry))]
-           #:when (bounds-intersect? sheet port-minimum port-maximum))
+           #:when (bounds-intersect? sheet minimum maximum))
     (for/or ([edge-coordinate
               (in-list (metal-boundary-coordinates-for-axis sheet axis))])
       (near? coordinate edge-coordinate
              (max 1 (abs coordinate) (abs edge-coordinate))))))
 
-(define (port-mesh-axis-values geometry ports axis)
+(define (terminal-mesh-axis-values geometry minimum maximum direction axis)
+  (define direction-axis (signed-axis-index (point->list direction)))
+  (for/list ([coordinate (in-list (list (list-ref minimum axis)
+                                        (list-ref maximum axis)))]
+             #:unless (and (not (= axis direction-axis))
+                           (boundary-coincident-with-metal-edge?
+                            geometry minimum maximum axis coordinate)))
+    coordinate))
+
+(define (microstrip-probe-spacing port)
+  (define offset (microstrip-port-reference-offset port))
+  (/ (min (lumped-port-gap port) offset
+          (- (microstrip-port-straight-length port) offset))
+     2))
+
+(define (microstrip-mesh-axis-values ports axis)
   (append*
-   (for/list ([port (in-list ports)])
-     (define-values (minimum maximum) (port-bounds port))
-     (define direction-axis
-       (signed-axis-index (point->list (lumped-port-direction port))))
-     (for/list ([coordinate
-                 (in-list (list (list-ref minimum axis)
-                                (list-ref maximum axis)))]
-                #:unless
-                (and (not (= axis direction-axis))
-                     (port-boundary-coincident-with-metal-edge?
-                      geometry port axis coordinate)))
-       coordinate))))
+   (for/list ([port (in-list ports)] #:when (microstrip-port? port))
+     (define along (point->list (lumped-port-transverse-u port)))
+     (define reference (list-ref (point->list (lumped-port-center port)) axis))
+     (cond
+       [(= axis (signed-axis-index along))
+        (define probe-step (microstrip-probe-spacing port))
+        (list (list-ref (point->list (port-feed-center port)) axis)
+              (- reference probe-step) reference (+ reference probe-step))]
+       [(= axis (signed-axis-index (point->list (lumped-port-transverse-v port))))
+        (list reference)]
+       [else '()]))))
+
+(define (port-mesh-axis-values geometry ports axis)
+  (append
+   (microstrip-mesh-axis-values ports axis)
+   (append*
+    (for/list ([port (in-list ports)])
+      (define-values (minimum maximum) (port-bounds port))
+      (terminal-mesh-axis-values geometry minimum maximum
+                                 (lumped-port-direction port) axis)))))
 
 (define (trace-refinement-axis-values geometry axis minimum-trace-cells)
   (append*
    (for/list ([sheet (in-list geometry)]
               #:when (and (exported-sheet? sheet)
                           (exported-sheet-trace-width sheet)
+                          (not (exported-sheet-taper-spacing sheet))
                           (sheet-has-oblique-edges? sheet))
               #:unless (= axis (metal-sheet-plane-axis sheet)))
      (define low (list-ref (exported-sheet-minimum sheet) axis))
@@ -1749,6 +1782,149 @@
          kept
          (cons value kept)))))
 
+;; The first and last vertices share the input edge. Their direction
+;; still identifies the transverse axis after rotation into solver coordinates.
+(define (taper-axis-band sheet axis max-resolution minimum-trace-cells)
+  (match-define (list (list a _ _ d)) (exported-sheet-boundaries-3d sheet))
+  (define transverse (normalize 'openems-sweep (map - a d)))
+  (define transversal (min 1 (abs (list-ref transverse axis))))
+  (define spacing (exported-sheet-taper-spacing sheet))
+  (define fringe (* spacing transversal))
+  (define along-step
+    (min max-resolution (/ (exported-sheet-trace-width sheet) minimum-trace-cells)))
+  (define across-step (min along-step (/ spacing minimum-trace-cells)))
+  (list (- (list-ref (exported-sheet-minimum sheet) axis) fringe)
+        (+ (list-ref (exported-sheet-maximum sheet) axis) fringe)
+        (+ (* (- 1 transversal) along-step) (* transversal across-step))))
+
+(define (refine-taper-band existing lower upper step)
+  ;; Prefer the nearest established coordinate when the requested edge of a
+  ;; refinement band would create a short interval. Then subdivide established
+  ;; intervals rather than superimposing another independent uniform grid.
+  (define (snap value lines)
+    (define nearest (argmin (lambda (line) (abs (- line value))) lines))
+    (if (< (abs (- nearest value)) (/ step 2)) nearest value))
+  (define start (snap lower existing))
+  (define with-start (cons start existing))
+  (define stop (snap upper with-start))
+  (define cuts (sort (remove-duplicates (cons stop with-start) =) <))
+  (append
+   cuts
+   (append*
+    (for/list ([a (in-list cuts)] [b (in-list (rest cuts))]
+               #:when (<= start a b stop))
+      (define count (ceiling (/ (- b a) step)))
+      (for/list ([i (in-range 1 count)])
+        (+ a (* (- b a) (/ i count))))))))
+
+(define (taper-refinement-axis-values geometry axis base domain-min domain-max
+                                      max-resolution minimum-trace-cells)
+  (define bands
+    (for/list ([sheet (in-list geometry)]
+               #:when (and (exported-sheet? sheet)
+                           (exported-sheet-taper-spacing sheet)
+                           (not (= axis (metal-sheet-plane-axis sheet)))))
+      (taper-axis-band sheet axis max-resolution minimum-trace-cells)))
+  ;; Refine the wider band first at a given resolution, so that the two
+  ;; overlapping strips do not each lay down a separate longitudinal grid.
+  (define (band-width band) (- (second band) (first band)))
+  (for/fold ([lines base])
+            ([band (in-list (sort (sort bands > #:key band-width) < #:key third))])
+    (match-define (list lower upper step) band)
+    (refine-taper-band lines (max domain-min lower) (min domain-max upper) step)))
+
+;; Keep the model and manifest outlines analytic. A rectilinear taper uses
+;; a separate set of axis-aligned copper boxes in the FDTD driver.
+(define (taper-axes sheet)
+  (and (exported-sheet-taper-spacing sheet)
+       (match-let ([(list (list a b c d)) (exported-sheet-boundaries-3d sheet)])
+         (define across (segment-varying-axes (list a d)))
+         (define start (map (lambda (left right) (/ (+ left right) 2)) a d))
+         (define end (map (lambda (left right) (/ (+ left right) 2)) b c))
+         (define along (segment-varying-axes (list start end)))
+         (and (= (length across) 1) (= (length along) 1)
+              (not (= (first across) (first along)))
+              (cons (first along) (first across))))))
+
+(define (taper-width-changes? sheet)
+  (match-define (list (list a b c d)) (exported-sheet-boundaries-3d sheet))
+  (define input (map - a d))
+  (define output (map - b c))
+  (not (near? (sqrt (dot input input)) (sqrt (dot output output)))))
+
+(define (taper-terminal-axis-values geometry axis)
+  (append*
+   (for/list ([sheet (in-list geometry)] #:when (exported-sheet? sheet))
+     (define axes (taper-axes sheet))
+     (if (and axes (= axis (car axes)))
+         (list (list-ref (exported-sheet-minimum sheet) axis)
+               (list-ref (exported-sheet-maximum sheet) axis))
+         '()))))
+
+;; A slab follows an existing longitudinal grid interval. Sample the two
+;; sloping edges at its midpoint and snap to the transverse mesh. Keep the
+;; terminal widths exact so adjacent copper can still meet at either end.
+;; Merge consecutive intervals which snap to the same width.
+(define (taper-solver-boxes sheet grid)
+  (define axes (taper-axes sheet))
+  (cond
+    [(not axes) #f]
+    [else
+     (define along (car axes))
+     (define across (cdr axes))
+     (match-define (list (list a b c d)) (exported-sheet-boundaries-3d sheet))
+     (define start (list-ref a along))
+     (define stop (list-ref b along))
+     (define first-width (sort (map (lambda (p) (list-ref p across)) (list a d)) <))
+     (define last-width (sort (map (lambda (p) (list-ref p across)) (list b c)) <))
+     (define lower (min start stop))
+     (define upper (max start stop))
+     (define input-width (if (< start stop) first-width last-width))
+     (define output-width (if (< start stop) last-width first-width))
+     (define (bounds-box low high edges)
+       (list (list-set (list-set (exported-sheet-minimum sheet) along low)
+                       across (first edges))
+             (list-set (list-set (exported-sheet-maximum sheet) along high)
+                       across (second edges))))
+     (cond
+       [(andmap near? input-width output-width)
+        (list (bounds-box lower upper input-width))]
+       [else
+        (define axis-grid (list-ref grid along))
+        (define cross-grid (list-ref grid across))
+        (define interior
+          (filter (lambda (x) (and (< lower x upper)
+                                   (not (or (near? x lower) (near? x upper)))))
+                  axis-grid))
+        (define stations
+          (append (list lower)
+                  (if (null? interior) (list (/ (+ lower upper) 2)) interior)
+                  (list upper)))
+        (define (width-at x)
+          (define fraction (/ (- x lower) (- upper lower)))
+          (define edges
+            (map (lambda (left right) (+ left (* fraction (- right left))))
+                 input-width output-width))
+          (define snapped
+            (for/list ([edge (in-list edges)] [first (in-list input-width)]
+                       [last (in-list output-width)])
+              (define line (argmin (lambda (line) (abs (- line edge))) cross-grid))
+              (min (max first last) (max (min first last) line))))
+          (if (< (first snapped) (second snapped)) snapped edges))
+        (define merged
+          (for/fold ([slabs '()]) ([low (in-list stations)] [high (in-list (rest stations))])
+            (define edges
+              (cond [(= low lower) input-width]
+                    [(= high upper) output-width]
+                    [else (width-at (/ (+ low high) 2))]))
+            (match slabs
+              [(cons (list previous-low _ previous-edges) rest)
+               #:when (equal? edges previous-edges)
+               (cons (list previous-low high edges) rest)]
+              [_ (cons (list low high edges) slabs)])))
+        (for/list ([slab (in-list (reverse merged))])
+          (apply bounds-box slab))])]))
+
 (define (critical-axis-values geometry ports components constraints wire-values
                               axis domain-min domain-max
                               max-resolution minimum-dielectric-cells
@@ -1762,7 +1938,10 @@
     (append*
      (for/list ([component (in-list components)])
        (define-values (minimum maximum) (component-bounds component))
-       (list (list-ref minimum axis) (list-ref maximum axis)))))
+       (if (line-termination? component)
+           (terminal-mesh-axis-values geometry minimum maximum
+                                      (lumped-component-direction component) axis)
+           (list (list-ref minimum axis) (list-ref maximum axis))))))
   (define user-values (mesh-constraint-axis-values constraints axis))
   (define fixed-values
     (append (list domain-min domain-max 0)
@@ -1770,19 +1949,34 @@
             port-values
             component-values
             wire-values
+            (taper-terminal-axis-values geometry axis)
             (ordinary-geometry-axis-values geometry axis)
             (dielectric-subdivision-values
              geometry axis max-resolution minimum-dielectric-cells)
             (pec-solid-subdivision-values
              geometry axis max-resolution)))
-  (coalesce-nearby-mesh-values
-   (append fixed-values
-           (trace-refinement-axis-values
-            geometry axis minimum-trace-cells)
-           (metal-edge-axis-values
-            geometry axis metal-edge-resolution minimum-trace-cells
-            fixed-values))
-   max-resolution))
+  (define base
+    (coalesce-nearby-mesh-values
+     (append fixed-values
+             (trace-refinement-axis-values geometry axis minimum-trace-cells)
+             (metal-edge-axis-values geometry axis metal-edge-resolution
+                                     minimum-trace-cells fixed-values))
+     max-resolution))
+  (define refined
+    (taper-refinement-axis-values geometry axis base domain-min domain-max
+                                  max-resolution minimum-trace-cells))
+  ;; Even a taper shorter than the target mesh resolution needs one
+  ;; internal cut to represent its two distinct terminal widths.
+  (for/fold ([lines refined]) ([sheet (in-list geometry)] #:when (exported-sheet? sheet))
+    (define axes (taper-axes sheet))
+    (define low (list-ref (exported-sheet-minimum sheet) axis))
+    (define high (list-ref (exported-sheet-maximum sheet) axis))
+    (if (and axes (= axis (car axes)) (not (near? low high))
+             (taper-width-changes? sheet)
+             (not (for/or ([line (in-list lines)])
+                    (and (< low line high) (not (or (near? line low) (near? line high)))))))
+        (sort (cons (/ (+ low high) 2) lines) <)
+        lines)))
 
 (define (validate-mesh-constraint-domain! constraints domain-min domain-max)
   (for ([constraint (in-list constraints)])
@@ -1807,7 +2001,7 @@
    (for/list ([axis (in-range 3)])
      (apply max (axis-values geometry geometry-maximum axis)))))
 
-(define (write-octave-driver directory bodies sheets ports port-priorities sources
+(define (write-octave-driver directory bodies sheets sheet-boxes ports port-priorities sources
                              components component-priorities
                              start-mhz stop-mhz steps
                              critical-x critical-y critical-z max-resolution
@@ -1835,6 +2029,8 @@
       (define (line format-string . values)
         (apply fprintf out (string-append format-string "\n") values))
       (write-octave-openems-loader line)
+      (when (ormap microstrip-port? ports)
+        (line "if exist('AddMSLPort', 'file') ~~= 2, error('OpenEMS AddMSLPort is required for contextual microstrip ports'); end"))
       (when (pair? components)
         (line "lumped_source = fileread(which('AddLumpedElement'));")
         (line "if isempty(regexp(lumped_source, 'LEtype', 'once')), error('Antenna Turtle lumped elements require openEMS 0.37/CSXCAD 0.7 or newer'); end"))
@@ -2002,7 +2198,7 @@
                (line "CSX = AddPolygon(CSX, '~a', ~a, 2, 0, body_~a_facet_~a, 'Transform', {'Matrix', '~a'});"
                      property (exported-body-priority body) index facet-index
                      (csx-matrix-string (exported-facet-transform facet))))]))
-        (for ([sheet (in-list sheets)] [index (in-naturals 1)])
+        (for ([sheet (in-list sheets)] [boxes (in-list sheet-boxes)] [index (in-naturals 1)])
           (define property (format "sheet_~a" index))
           (define material (exported-sheet-material sheet))
           (case (em-material-kind material)
@@ -2015,13 +2211,30 @@
                     (conductor-effective-sheet-thickness
                      material (exported-sheet-thickness sheet)
                      (model-frequency))))])
-          (for ([polygon (in-list (exported-sheet-polygons-2d sheet))]
-                [polygon-index (in-naturals 1)])
-            (line "sheet_points_~a_~a = ~a;" index polygon-index
-                  (octave-point-matrix polygon))
-            (line "CSX = AddPolygon(CSX, '~a', ~a, 2, 0, sheet_points_~a_~a, 'Transform', {'Matrix', '~a'});"
-                  property (exported-sheet-priority sheet) index polygon-index
-                  (csx-matrix-string (exported-sheet-transform sheet)))))
+          (cond
+            [(exported-sheet-short? sheet)
+             ;; An exact PEC face must reach the Yee grid as a native box.
+             ;; openEMS can ignore a transformed zero-thickness polygon here.
+             (define minimum (exported-sheet-minimum sheet))
+             (define maximum (exported-sheet-maximum sheet))
+             (define plane (metal-sheet-plane-axis sheet))
+             (line "CSX = AddBox(CSX, '~a', ~a, ~a, ~a);"
+                   property (exported-sheet-priority sheet)
+                   (octave-vector minimum)
+                   (octave-vector (list-set maximum plane (list-ref minimum plane))))]
+            [boxes
+             (for ([box (in-list boxes)])
+               (line "CSX = AddBox(CSX, '~a', ~a, ~a, ~a);"
+                     property (exported-sheet-priority sheet)
+                     (octave-vector (first box)) (octave-vector (second box))))]
+            [else
+             (for ([polygon (in-list (exported-sheet-polygons-2d sheet))]
+                   [polygon-index (in-naturals 1)])
+               (line "sheet_points_~a_~a = ~a;" index polygon-index
+                     (octave-point-matrix polygon))
+               (line "CSX = AddPolygon(CSX, '~a', ~a, 2, 0, sheet_points_~a_~a, 'Transform', {'Matrix', '~a'});"
+                     property (exported-sheet-priority sheet) index polygon-index
+                     (csx-matrix-string (exported-sheet-transform sheet))))]))
         (for ([component (in-list components)]
               [priority (in-list component-priorities)]
               [component-index (in-naturals 1)])
@@ -2093,14 +2306,51 @@
         (for ([port (in-list ports)]
               [priority (in-list port-priorities)]
               [port-index (in-naturals 1)])
-          (define-values (port-start port-stop) (port-bounds port))
-          (line "port_start = ~a;" (octave-vector port-start))
-          (line "port_stop = ~a;" (octave-vector port-stop))
-          (line "[CSX, port{~a}] = AddLumpedPort(CSX, ~a, ~a, ~a, port_start, port_stop, ~a, ~a);"
-                port-index priority port-index
-                (number-string (lumped-port-impedance port))
-                (octave-vector (point->list (lumped-port-direction port)))
-                (if (= port-index active-index) "true" "false")))
+          (define-values (minimum maximum) (port-bounds port))
+          (define excite (if (= port-index active-index) "true" "false"))
+          (cond
+            [(microstrip-port? port)
+             (define signal-index
+               (for/first ([sheet (in-list sheets)] [index (in-naturals 1)]
+                           #:when (equal? (exported-sheet-name sheet)
+                                          (microstrip-port-signal-sheet port)))
+                 index))
+             (unless signal-index
+               (raise-user-error 'openems-sweep "microstrip port ~a has no signal sheet"
+                                 (lumped-port-name port)))
+             (define along (point->list (lumped-port-transverse-u port)))
+             (define normal (point->list (lumped-port-direction port)))
+             (define axis (signed-axis-index along))
+             (define vertical (signed-axis-index normal))
+             (define reference (list-ref (point->list (lumped-port-center port)) axis))
+             (define offset (microstrip-port-reference-offset port))
+             (define sign (list-ref along axis))
+             (define start (list-set
+                            (if (positive? (list-ref normal vertical))
+                                (list-set minimum vertical (list-ref maximum vertical))
+                                minimum)
+                            axis (list-ref (point->list (port-feed-center port)) axis)))
+             (define stop (list-set
+                           (if (positive? (list-ref normal vertical))
+                               (list-set maximum vertical (list-ref minimum vertical))
+                               maximum)
+                           axis (+ reference (* sign (microstrip-probe-spacing port)))))
+             (line "port_start = ~a;" (octave-vector start))
+             (line "port_stop = ~a;" (octave-vector stop))
+             (line (string-append
+                    "[CSX, port{~a}] = AddMSLPort(CSX, ~a, ~a, 'sheet_~a', "
+                    "port_start, port_stop, ~a, ~a, 'ExcitePort', ~a, "
+                    "'FeedShift', 0, 'MeasPlaneShift', ~a, 'Feed_R', ~a);")
+                   port-index priority port-index signal-index axis
+                   (octave-vector (map - normal)) excite (number-string offset)
+                   (number-string (lumped-port-impedance port)))]
+            [else
+             (line "port_start = ~a;" (octave-vector minimum))
+             (line "port_stop = ~a;" (octave-vector maximum))
+             (line "[CSX, port{~a}] = AddLumpedPort(CSX, ~a, ~a, ~a, port_start, port_stop, ~a, ~a);"
+                   port-index priority port-index
+                   (number-string (lumped-port-impedance port))
+                   (octave-vector (point->list (lumped-port-direction port))) excite)]))
         (for ([source (in-list sources)]
               [source-index (in-naturals 1)])
           (define property (format "source_~a" source-index))
@@ -2188,9 +2438,9 @@
         (line "WriteOpenEMS([Sim_Path '/' Sim_XML], FDTD, CSX);")
         (line "settings.LogFile = 'openems.log'; settings.Silent = 0;")
         (line "RunOpenEMS(Sim_Path, Sim_XML, '--dump-statistics', settings);")
-        (for ([port-index (in-range 1 (add1 port-count))])
-          (line "port{~a} = calcPort(port{~a}, Sim_Path, freq);"
-                port-index port-index))
+        (for ([port (in-list ports)] [port-index (in-naturals 1)])
+          (line "port{~a} = calcPort(port{~a}, Sim_Path, freq, 'RefImpedance', ~a);"
+                port-index port-index (number-string (lumped-port-impedance port))))
         (when (and capture-excitation-index
                    (= active-index capture-excitation-index))
           (if (positive? source-count)
@@ -2199,8 +2449,9 @@
               (line "capture_scale = 1;")
               (begin
                 ;; Normalize port-driven phasors to one watt incident power.
-                (line "capture_port = calcPort(port{~a}, Sim_Path, ~a);"
-                      active-index (number-string capture-frequency-hz))
+                (line "capture_port = calcPort(port{~a}, Sim_Path, ~a, 'RefImpedance', ~a);"
+                      active-index (number-string capture-frequency-hz)
+                      (number-string (lumped-port-impedance (list-ref ports (sub1 active-index)))))
                 (line "if capture_port.P_inc(1) <= 0, error('field-capture incident power is not positive'); end")
                 (line "capture_scale = 1 / sqrt(capture_port.P_inc(1));")))
           ;; Normalize openEMS's HDF5 dialect through its supported Octave
@@ -2240,9 +2491,9 @@
         ;; are safer than deriving power solely from S-parameters and remain
         ;; valid for passive output ports, whose accepted power is negative.
         (line "all_port_power = [];")
-        (for ([port-index (in-range 1 (add1 port-count))])
-          (line "budget_port = calcPort(port{~a}, Sim_Path, budget_frequency);"
-                port-index)
+        (for ([port (in-list ports)] [port-index (in-naturals 1)])
+          (line "budget_port = calcPort(port{~a}, Sim_Path, budget_frequency, 'RefImpedance', ~a);"
+                port-index (number-string (lumped-port-impedance port)))
           (line "all_port_power = [all_port_power; budget_frequency, ~a, ~a, budget_port.P_inc(1), budget_port.P_ref(1), budget_port.P_acc(1)];"
                 port-index active-index))
         (line "dlmwrite([Sim_Path '/port-power.csv'], all_port_power, 'precision', '%.17g');")
@@ -3062,39 +3313,48 @@
                        #:octave [requested-octave #f]
                        #:keep-artifacts? [keep? #t]
                        #:progress? [progress? #t]
+                       #:quiet? [quiet? #f]
                        #:record-radiation? [record-radiation? #t]
                        #:field-capture [capture #f]
                        #:dry-run? [dry-run? #f]
                        #:timeout [timeout #f])
+  (unless (boolean? quiet?)
+    (raise-argument-error 'openems-sweep "boolean?" quiet?))
   (when (model-has-wire-coatings?)
     (raise-user-error
      'openems-sweep
      "coated wires are currently supported only by the NEC2C backend"))
-  (call-with-derived-wire-scene
-   (lambda (derivation)
-     (openems-sweep/prepared
-      start-mhz stop-mhz
-      #:steps steps
-      #:cells-per-wavelength cells-per-wavelength
-      #:minimum-dielectric-cells minimum-dielectric-cells
-      #:minimum-trace-cells minimum-trace-cells
-      #:metal-edge-resolution requested-metal-edge-resolution
-      #:mesh-grading mesh-grading
-      #:padding-wavelengths padding-wavelengths
-      #:max-timesteps maximum-timesteps
-      #:end-criteria end-criteria
-      #:minimum-wire-cells minimum-wire-cells
-      #:wire-halo-radii wire-halo-radii
-      #:octave requested-octave
-      #:keep-artifacts? keep?
-      #:progress? progress?
-      #:record-radiation? record-radiation?
-      #:field-capture capture
-      #:dry-run? dry-run?
-      #:timeout timeout
-      #:wire-derivation derivation))
-   #:segments wire-segments
-   #:derive-port? (null? (model-sources))))
+  (define (run)
+    (call-with-derived-wire-scene
+     (lambda (derivation)
+       (openems-sweep/prepared
+        start-mhz stop-mhz
+        #:steps steps
+        #:cells-per-wavelength cells-per-wavelength
+        #:minimum-dielectric-cells minimum-dielectric-cells
+        #:minimum-trace-cells minimum-trace-cells
+        #:metal-edge-resolution requested-metal-edge-resolution
+        #:mesh-grading mesh-grading
+        #:padding-wavelengths padding-wavelengths
+        #:max-timesteps maximum-timesteps
+        #:end-criteria end-criteria
+        #:minimum-wire-cells minimum-wire-cells
+        #:wire-halo-radii wire-halo-radii
+        #:octave requested-octave
+        #:keep-artifacts? keep?
+        #:progress? progress?
+        #:record-radiation? record-radiation?
+        #:field-capture capture
+        #:dry-run? dry-run?
+        #:timeout timeout
+        #:wire-derivation derivation))
+     #:segments wire-segments
+     #:derive-port? (null? (model-sources))))
+  (if quiet?
+      (parameterize ([current-output-port (open-output-nowhere)]
+                     [current-error-port (open-output-nowhere)])
+        (run))
+      (run)))
 
 (define (openems-sweep/prepared start-mhz stop-mhz
                        #:steps [steps 101]
@@ -3457,13 +3717,19 @@
   (define component-priorities
     (map (lambda (component) (derive-component-priority geometry component))
          components))
-  (write-octave-driver directory bodies sheets ports port-priorities sources
+  (define critical-grid (list critical-x critical-y critical-z))
+  (define sheet-boxes
+    (for/list ([sheet (in-list sheets)]) (taper-solver-boxes sheet critical-grid)))
+  (define (required-axis-values axis)
+    (append (mesh-constraint-axis-values mesh-constraints axis)
+            (microstrip-mesh-axis-values ports axis)))
+  (write-octave-driver directory bodies sheets sheet-boxes ports port-priorities sources
                        components component-priorities
                        start-mhz stop-mhz steps
                        critical-x critical-y critical-z max-resolution
-                       (mesh-constraint-axis-values mesh-constraints 0)
-                       (mesh-constraint-axis-values mesh-constraints 1)
-                       (mesh-constraint-axis-values mesh-constraints 2)
+                       (required-axis-values 0)
+                       (required-axis-values 1)
+                       (required-axis-values 2)
                        mesh-grading maximum-timesteps end-criteria
                        minimum maximum wavelength-min record-radiation?
                        field-dumps
@@ -3486,6 +3752,11 @@
      'geometry
      (append (map (lambda (body) (body-manifest body start-mhz stop-mhz)) bodies)
              (map (lambda (sheet) (sheet-manifest sheet start-mhz stop-mhz)) sheets))
+     'solver_tapers
+     (for/list ([sheet (in-list sheets)] [boxes (in-list sheet-boxes)] #:when boxes)
+       (hash 'name (format "~a" (exported-sheet-name sheet))
+             'boxes_m (for/list ([box (in-list boxes)])
+                        (map (lambda (corner) (map exact->inexact corner)) box))))
      'lumped_elements
      (for/list ([component (in-list components)]
                 [priority (in-list component-priorities)])
@@ -3540,6 +3811,13 @@
        (hash 'index index
              'name (format "~a" (lumped-port-name port))
              'impedance_ohms (exact->inexact (lumped-port-impedance port))
+             'kind (if (microstrip-port? port) "microstrip" "lumped")
+             'reference_offset_m
+             (if (microstrip-port? port)
+                 (exact->inexact (microstrip-port-reference-offset port))
+                 'null)
+             'reference_center_m (map exact->inexact (point->list (lumped-port-center port)))
+             'feed_center_m (map exact->inexact (point->list (port-feed-center port)))
              'gap_m (exact->inexact (lumped-port-gap port))
              'width_m (exact->inexact (lumped-port-width port))
              'depth_m (exact->inexact (lumped-port-depth port))

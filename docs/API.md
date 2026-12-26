@@ -93,6 +93,16 @@ for offsets:
 (span {2 * foot} inch)               ; 24
 ```
 
+`(rescale length)` converts a signed length in metres into the current
+turtle units. It divides by the accumulated movement scale, including
+enclosing `with-scale` forms, so a scaled move covers the supplied physical
+distance.
+
+```racket
+(with-scale millimeters
+  (move forward (rescale quarter-wave)))
+```
+
 `(frequency-retuning-scale observed-megahertz target-megahertz)` returns the
 linear scale factor `observed / target`. It is intended for the common first
 retuning step where resonant frequency varies inversely with antenna size:
@@ -711,8 +721,8 @@ Its signature is `(with-push body ...+)`, identical to `from-here`.
 
 ### `(reflect direction body ...+)`
 
-Executes `body` exactly once, then copies the wire edges it created across a
-reflection plane through the turtle position captured on entry. The plane is
+Executes `body` exactly once and mirrors its wire edges and `with-traces`
+sheets across a plane through the turtle position captured on entry. The plane is
 oriented in the local frame captured on entry:
 
 - `up` or `down`: negate local Z across the local XY plane;
@@ -726,6 +736,10 @@ and an edge wholly in the plane is not duplicated. Vertex snapping applies to
 the copy. Arbitrary Racket effects in the body occur only once; the body's
 result values and final turtle state are preserved. The body must not reset or
 replace the current model.
+
+A mirrored trace keeps the material, thickness, and mesh settings of its
+original and receives a generated name. A trace whose footprint is invariant
+under the reflection is registered once.
 
 ### `(radial-repeat count body ...+)`
 
@@ -1181,6 +1195,8 @@ forms are:
 ```racket
 (with-material material body ...+)
 
+(pcb-stack ground-material substrate-material size dimensions)
+
 (body [name value] geometry manifold-solid
       [material material] [priority integer | precedence integer]
       [coordinates (local | world)] [anchor anchor]
@@ -1210,6 +1226,7 @@ forms are:
 (sheet rect [name value]
        [size (list length width) | length length width width]
        [material material] [precedence integer | priority integer]
+       [anchor (center | forward | back | left | right)]
        [mesh-edges (exact | metal)] [thickness length])
 
 (sheet [name value] points point-list
@@ -1226,6 +1243,12 @@ forms are:
       [name value] [length length] [amplitude real]
       [anchor (start | center | end)])
 ```
+
+A rectangular sheet defaults to `anchor center`. An edge anchor places the
+midpoint of that edge at the turtle position in the local frame. For example,
+`(sheet rect size '(100 50) anchor back)` extends 100 units forward.
+`forwards` and `front` are aliases for `forward`. `backward`, `backwards`,
+and `rear` are aliases for `back`.
 
 `electric-dipole-source` is an experimental OpenEMS-only hard impressed
 electric-field source, following the excitation used by OpenEMS's canonical
@@ -1249,6 +1272,21 @@ directivity derived from radiated power.
 The initial implementation permits one impressed source and no simultaneous
 lumped ports. It is a mode-excitation tool, not a model of how strongly a real
 probe couples to a cavity.
+
+`pcb-stack` places a dielectric cuboid and a full rectangular ground sheet
+at the turtle's bottom-center position. Its dimensions are length, width, and
+height in the active scale. It returns the dielectric body and moves the
+turtle to the top center in its local frame, ready for top-layer traces.
+`(pcb-stack-ground-spacing sheet)` returns the substrate thickness in meters
+for a ground sheet created by `pcb-stack`, or `#f` for any other sheet.
+
+```racket
+(with-scale millimeters
+  (pcb-stack copper matte-pla size '(80 25 1.6))
+  (move back 40)
+  (with-traces 4.4 material copper
+    (move forward 80)))
+```
 
 `with-material` is syntax over
 `(call-with-solid-material material thunk)`. The parameter
@@ -1298,15 +1336,36 @@ in section 9. Supplying solid settings selects the solid primitive instead.
 `read-stl-solid` is the procedural `(read-stl-solid path)` reader; it returns
 an unregistered Manifold solid for CSG use.
 
-`(export-stl path [#:body name])` writes one placed solid body from the
-current model to a binary STL. If the model has several solid bodies, select
-one by its symbol name. The exporter writes coordinates in millimeters for
-slicing. Planar sheets, ports, and lumped elements stay outside the STL.
+### `export-stl`
+
+The shortest way to export a single board with automatic knife guides is
+`(export-stl "board.stl" #:trough-sheets 'auto)`.
+
+```racket
+(export-stl path [#:body name] [#:bodies selection]
+                 [#:trough-sheets selection]
+                 [#:trough-width 0.4] [#:trough-depth 0.25]
+                 [#:port-taper-width #f] [#:port-taper-length 3])
+```
+
+`export-stl` writes the selected solids to a binary STL in millimeters.
+For a model with several bodies, use `#:body` with a symbol name, or use
+`#:bodies` with `'all` or a nonempty list of symbol names. Bodies keep their
+model positions. Bodies that touch or overlap are unioned, and bodies with
+clearance between them become separate pieces in the same file. Planar
+sheets, ports, and lumped elements stay outside the STL.
+
+```racket
+(export-stl "calibration-microstrips.stl" #:bodies 'all #:trough-sheets 'auto)
+```
 
 Request knife guides with `#:trough-sheets 'auto`. This selects conductive
-sheets on the top, bottom, and axis-aligned side planes of the chosen body's
-bounds. Each guide cuts into the body from the face that carries its sheet.
-Pass a list of sheet names to limit which foil footprints get guides.
+sheets that overlap the top, bottom, or axis-aligned side planes of each
+selected body's bounds. Each guide cuts into the body from the face that
+carries its sheet. Bodies without matching sheets are exported without guides
+when another selected body has matching sheets.
+Pass a list of sheet names (symbols or strings) to limit which foil
+footprints get guides. The default empty list exports the body without guides.
 
 ```racket
 (export-stl "coupon.stl"
@@ -1397,6 +1456,139 @@ profile minimum is three cells across a trace for `draft` and five for
 `standard`. Oblique copper still has the unavoidable Yee-grid staircase, so
 mesh convergence remains important for tight bends and electrically narrow
 features.
+
+### Pixelized planar geometry
+
+`(pixelize pitch body ...+)` rasterizes sheets and traces created by its body
+onto square cells in the active scale. The grid starts at the turtle position
+on entry and follows the world axes of each sheet's XY, XZ, or YZ plane.
+Subsequent moves and turns place geometry on that same grid. Sheets on
+opposite faces use the same projected grid origin and retain their own
+material, thickness, elevation, and mesh-edge settings.
+
+```racket
+(with-scale millimeters
+  (pixelize 2
+    (with-traces 6 mesh-edges exact
+      (turn left 45)
+      (move forward 25))))
+```
+
+A cell is filled according to its center. Use a pitch fine enough to retain
+narrow traces and gaps, and check that intended connections share an edge.
+The raster outlines feed the viewer, OpenEMS, and STL knife-guide export.
+For a rasterized tapered pair, OpenEMS uses the resulting steps directly.
+The pitch specifies the geometry, while OpenEMS still chooses its solver
+grid. Solid bodies, wires, and explicit port geometry keep their ordinary
+placement. Place fine connector geometry outside the block when it needs
+to retain its original outline.
+
+See [the printed 13 cm ground-plane example](../examples/planar/pixel-ground-plane.rkt)
+for mirrored radials on the back face and a separate front-side launch.
+
+### PCB transmission-line traces and contextual ports
+
+The line forms draw copper from one turtle path. Start the turtle on the
+signal face, with its local up pointing away from the opposite face. The
+turtle advances once, so adjacent forms can share a joint.
+
+```racket
+(with-scale millimeters
+  (with-material copper
+    (with-tapered-pair 14 4.49 4.4 4.4 spacing 1.6
+      (port name feed)
+      (move forward (rescale half-wave)))
+    (with-broadside-pair 4.4 spacing 1.6
+      (move forward 10))))
+```
+
+| Form | Dimensions before the body |
+| --- | --- |
+| `with-microstrip` | Signal width, optional `spacing height` |
+| `with-broadside-pair` | Strip width, optional `spacing height` |
+| `with-tapered-pair` | Bottom start width, top start width, bottom end width, top end width, optional `spacing height` |
+| `with-differential-pair` | Strip width, edge-to-edge gap |
+| `with-coupled-lines` | Left width, right width, edge-to-edge gap, optional `spacing height` |
+
+Dimensions use the current turtle scale. The taper is straight and changes
+each width linearly. The constant-width forms can follow an open planar path
+with bends. For forms that use a lower face, specify the spacing or start on
+the top face of a `pcb-stack` so the line can use its substrate thickness.
+Microstrip and coupled lines draw signal copper in the turtle's current plane
+and use existing ground copper below it. Since `pcb-stack` leaves the turtle
+on the top face, move along the board to the launch point without moving up
+again. An explicit `spacing` sets the distance down to ground for contextual
+ports. Broadside and tapered pairs draw both strips. OpenEMS automatically refines a
+transverse band spanning the taper and roughly one layer spacing beyond each
+edge. The target spacing uses the layer separation and the trace-resolution
+profile. The exporter subdivides intervals between existing lines and reuses
+nearby required planes at the band edges.
+For a taper aligned with the solver axes, the OpenEMS driver emits
+axis-aligned copper steps sampled from that grid. The step count follows
+the slope, length, and grid resolution. The terminal widths and the model
+outline used by STL export retain their original dimensions.
+
+Inside these forms, `(port name feed)` uses the local line geometry and the
+model's reference impedance. Use `(port name feed impedance 100)` to set a
+different reference.
+
+For `with-microstrip`, place the port before the first move or after the
+last move. The microstrip source and its feeding resistance are at that
+endpoint. OpenEMS measures on a separate plane **5 mm inward** by default.
+Set `length` in the active drawing units to move that plane:
+
+```racket
+(with-scale millimeters
+  (with-microstrip 4.5 spacing 1.6
+    (port name feed length 10)
+    (move forward 26)))
+```
+
+The first straight section inward from the port must be longer than the
+reference offset. OpenEMS locks the reference plane and its neighboring
+probe stations onto the solver mesh. The model's signal copper and ground
+return must cover this section. This sets the reference plane of the
+simulation without adding connector pin or shell geometry. The solver
+results are normalized to the port's reference impedance.
+
+The other line forms use contextual lumped ports. A broadside port crosses
+the substrate, with its footprint extending one layer spacing along the
+line and spanning the local shared trace width across it. A same-layer
+differential port crosses the gap. These ports can also be placed along a
+straight section between the endpoints. Endpoint footprints fit inward and
+are shortened as needed to stay on the straight section. For coupled lines,
+use `(port name input conductor left)` or `conductor right` to select the
+trace. Use an explicit direction-based port such as `(port up ...)` for a
+custom lumped launch.
+
+Use `(terminate-line short)` after the final move of a microstrip, broadside
+pair, or tapered pair. The ideal PEC bridge lies in the endpoint plane and
+spans the layer spacing. A microstrip short spans the signal trace width and
+contacts the existing ground copper, which must extend beneath the endpoint.
+On a pair, the bridge spans the shared width of the two strips. The final
+segment must follow a coordinate axis. To attach geometry at the endpoint,
+use `(at-line-end body ...+)`. Its body runs at the final turtle pose after
+the line and its ports are registered.
+
+```racket
+(define load 'short)  ; or 'dipole
+
+(with-broadside-pair pair-width spacing board-thickness
+  (port name feed)
+  (move forward line-length)
+  (case load
+    [(short) (terminate-line short)]
+    [(dipole) (at-line-end (draw-dipole-arms))]))
+```
+
+Use `(terminate-line z0)` as the endpoint action to place a passive resistor
+equal to the model's reference impedance. It fits inward at the endpoint and
+works in microstrip, broadside, tapered-pair, and differential-pair lines. For example, replace
+`(port name p2)` at the end of an output microstrip with `(terminate-line z0)`
+to keep the output loaded while running a single-port sweep. The termination
+does not add an excitation or a measurement port.
+
+Use one endpoint action per line. It follows the last move and turn.
 
 ### CSG bodies: `with-body`, `union`, `difference`, `intersect`, and `hull`
 
@@ -1785,11 +1977,14 @@ thickness follows the older, scale-relative behavior. The sheet follows the
 complete turtle frame, including arbitrary rotation.
 
 Nominal dielectric constants are `air`, `fr4`, `fr4-vhf`, `fr4-uhf`,
-`fr4-shf`, `ptfe`/`teflon`,
+`fr4-shf`, `matte-pla`, `ptfe`/`teflon`,
 `rogers-4003c`, `rogers-4350b`, and `rogers-5880`. They provide convenient
 room-temperature permittivity and loss-tangent values. The band-named FR4
 materials use broadband ranges of 50--300, 300--3000, and 3000--10000 MHz;
 define a custom dielectric for a specific vendor datasheet or frequency.
+`matte-pla` represents the measured printed matte PLA with relative
+permittivity 2.5 and nominal loss tangent 0.011. It uses the default
+model-relative broadband range from `model-dielectric`.
 
 Finite-conductivity volume bodies use `material copper metal-thickness ...`.
 Revision 1 accepts only solids whose triangulated boundary facets align with
@@ -2360,6 +2555,13 @@ a capture request, `#:record-radiation? #t` to retain radiation data, and
 `#:title` to override the model title. Sweep bounds are in MHz and must
 include the capture frequency.
 
+### `(write-openems-html-report result destination [#:title title])`
+
+Writes the interactive HTML report for an existing OpenEMS sweep or multiport
+result and returns the complete destination path. The result must include
+field capture and its retained artifacts must be available. Use this when the
+solver run is already complete.
+
 ### `(write-html-report result destination ...)`
 
 Writes a single self-contained interactive HTML report and returns its complete
@@ -2576,6 +2778,7 @@ permittivity of dispersive materials.
  #:octave #f
  #:keep-artifacts? #t
  #:progress? #t
+ #:quiet? #f
  #:record-radiation? #t
  #:field-capture #f
  #:dry-run? #f
@@ -2667,7 +2870,10 @@ diagnosis. Closing the window merely hides it and does not cancel OpenEMS. Use
 no graphical display is available, the simulation automatically continues
 without the popup and reports the GUI initialization error. The artifact
 directory is printed before Octave starts, so `model.xml`, logs, and live
-stdout are discoverable during a long run.
+stdout are discoverable during a long run. Set `#:quiet? #t` to suppress
+routine terminal output, including artifact paths and mesh and material
+notices. Solver exceptions still propagate, and artifacts follow
+`#:keep-artifacts?`. Use `#:progress? #f` to also disable the popup.
 
 Successful and failed runs carry an artifact directory containing STL bodies,
 the Octave driver, CSXCAD XML, mesh lines, raw probes, logs, results, and a
@@ -2773,6 +2979,8 @@ Display every term of an `openems-multiport-result`. Labels include both the
 conventional matrix index and named direction, such as
 `S21 (output <- input)`. Phase is unwrapped independently for each term. Both
 views retain left-drag zoom and right-drag sample inspection.
+For a single-port `openems-sweep-result`, `show-s-parameter-magnitude` displays
+the S11 return-loss plot.
 
 All interactive 2-D plots put their legend in a separate, collapsible side
 panel. The panel starts hidden; `#:legend? #t` starts a window with it visible.
@@ -3456,6 +3664,32 @@ the hard limit, lower worst-case VSWR, more targets under the good limit,
 lower mean mismatch loss, and lower mean VSWR. `multi-match-rank` exposes this
 tuple directly.
 
+### Deferred simulation stanzas
+
+A top-level `stanza` names a runnable block and exposes its direct definitions
+as bindings in the sketch. Use it for simulations or comparisons you want to
+run separately from the geometry.
+
+```racket
+(stanza run-match! #:run? #f
+  (define sweep (openems-sweep 2000 3000 #:steps 101))
+  (define z0 (impedance-at sweep 2420)))
+```
+
+`#:run?` defaults to `#f`. Loading the sketch, including via Emacs
+`C-c C-c`, creates the bindings with initial values of `#f`. With
+`#:run? #t` it also evaluates the body. From the loaded sketch's REPL, call
+`(run-match!)` to run the definition from the loaded file. With the Emacs
+helper installed, press `C-c C-e` at the stanza's closing parenthesis to
+evaluate the current buffer text regardless of the flag.
+
+Direct `define` and `define-values` forms supply the outputs. The body can
+refer to earlier definitions normally. The stanza publishes completed
+definitions to the sketch and its REPL when the body finishes or raises.
+It re-raises the original error. Definitions that failed or were never
+reached keep their previous values, or `#f` if they have yet to succeed.
+Reload the sketch if you change which names a stanza defines.
+
 ### Optimization tracking
 
 ```racket
@@ -3540,6 +3774,36 @@ Hard constraints can be expressed by the comparator. It should return `#f`
 when its left result is disqualified and `#t` when only its right result is
 disqualified. If it returns `#f` in both directions, the runs are tied.
 
+### Programmatic optimizer runs and results
+
+```racket
+(auto-optimize apply-candidate
+               #:parameters parameters #:measure measure-candidate
+               #:fitness fitness #:budget budget)
+(auto-optimization-summary experiment)
+(explain-auto-optimization experiment)
+
+(optimization-progress experiment)
+(optimization-trial-table experiment
+                          [#:cohort cohort] [#:parameters parameter-names]
+                          [#:metrics metric-names] [#:fitness fitness])
+(show-optimization-convergence experiment fitness [#:cohort cohort])
+(show-optimization-tradeoff experiment #:x x-name #:y y-name [#:cohort cohort])
+```
+
+`auto-optimize` accepts a candidate application procedure and a measurement
+procedure and returns the experiment. It runs a seeded initial search and
+local refinement within the evaluation budget. `auto-optimization-summary`
+returns a hash with budget usage, stage summaries, and the winning candidate
+and score. `explain-auto-optimization` formats that information as text.
+
+`optimization-progress` returns the experiment's stage summaries.
+`optimization-trial-table` returns rows for the selected trials, and
+`display-optimization-trial-table` prints those rows. The convergence plot
+shows the incumbent objective by evaluation, and the tradeoff plot compares
+two named numeric values. Use `optimization-convergence-data` and
+`optimization-tradeoff-data` for the underlying plot data.
+
 ### Easy model optimization
 
 ```racket
@@ -3567,7 +3831,12 @@ disqualified. If it returns `#f` in both directions, the runs are tied.
 (optimization-best experiment)
 (optimization-best-candidate experiment)
 (optimization-best-measurements experiment)
+(easy-optimization-plan parameters [#:effort effort] [#:budget budget])
 ```
+
+`easy-optimization-plan` returns the calculated search plan without running
+a simulation. Give it a parameter space or a list of parameter definitions.
+It accepts the same mapping, region, and refinement limits as `optimize`.
 
 `optimize` performs a seeded space-filling map followed by multi-region local
 refinement. Parameter names are lexically bound throughout `drawing-body`, so

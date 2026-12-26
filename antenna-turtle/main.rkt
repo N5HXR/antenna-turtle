@@ -69,6 +69,7 @@
           (require (except-in "private/solid-core.rkt" dielectric conductor)
                    (except-in "private/solid-dsl.rkt" dielectric conductor lumped-element)
                    "private/solid-trace-dsl.rkt"
+                   (only-in "private/solid-pixelize.rkt" pixelize)
                    "private/solid-primitives.rkt"
                    "private/stl-export.rkt"
                    "private/simulation-profile.rkt"
@@ -84,6 +85,7 @@
            (all-from-out "private/solid-core.rkt")
            (all-from-out "private/solid-dsl.rkt")
            (all-from-out "private/solid-trace-dsl.rkt")
+           pixelize
            (all-from-out "private/solid-primitives.rkt")
            (all-from-out "private/stl-export.rkt")
            (all-from-out "private/simulation-profile.rkt")
@@ -146,6 +148,7 @@
              call-without-shaking
              call-with-conductivity
              call-with-warp call-with-surface call-with-reflection
+             reflect-point-across-plane
              call-with-radial-repeat radial-iterations-value
              set-wire-coating! call-with-wire-coating
              model-has-wire-coatings?
@@ -177,6 +180,7 @@
  with-max-length
  without-shaking
  with-conductivity
+ stanza
  with-push
  export-nec2c
  (struct-out segmentation-report)
@@ -637,6 +641,65 @@
       ;; Publish one complete replacement context after the declarative form
       ;; has applied its settings in dependency order.
       (notify-model-context-changed!)))
+
+
+(define-syntax (stanza stx)
+  (syntax-parse stx
+    [(_ run:id (~optional (~seq #:run? run-on-load:expr)
+                         #:defaults ([run-on-load #'#f]))
+        body ...+)
+     (define forms (syntax->list #'(body ...)))
+     (define names-by-form
+       (for/list ([form (in-list forms)])
+         (syntax-parse form
+           #:literals (define define-values)
+           [(define name:id _) (list #'name)]
+           [(define (name:id . _) _ ...+) (list #'name)]
+           [(define-values (name:id ...) _) (syntax->list #'(name ...))]
+           [_ '()])))
+     (define names (append* names-by-form))
+     (define duplicate (check-duplicate-identifier (cons #'run names)))
+     (when duplicate
+       (raise-syntax-error 'stanza "duplicate stanza name or output" stx duplicate))
+     (define readers-by-form (map generate-temporaries names-by-form))
+     (define tracked-forms
+       (append*
+        (for/list ([form (in-list forms)]
+                   [form-names (in-list names-by-form)]
+                   [form-readers (in-list readers-by-form)])
+          (if (null? form-names)
+              (list form)
+              (with-syntax ([(local-name ...) form-names]
+                            [(reader ...) form-readers])
+                ;; Register only after all values in this definition are bound.
+                ;; Read them on exit so local mutations are preserved too.
+                (list form #'(define-values ()
+                               (begin
+                                 (set! reader (lambda () local-name)) ...
+                                 (values)))))))))
+     (with-syntax ([(name ...) names]
+                   [(reader ...) (append* readers-by-form)]
+                   [(tracked-form ...) tracked-forms])
+       (define evaluate
+         #'(let ([reader #f] ...)
+             (define (publish!)
+               (when reader (set! name (reader))) ...
+               (void))
+             (with-handlers ([(lambda (_) #t)
+                              (lambda (raised)
+                                (publish!)
+                                (raise raised))])
+               (let () tracked-form ... (void)))
+             (publish!)))
+       (case (syntax-local-context)
+         [(module module-begin)
+          #`(begin
+              (define name #f) ...
+              (define (run) #,evaluate)
+              (when run-on-load (run)))]
+         [(top-level) evaluate]
+         [else
+          (raise-syntax-error 'stanza "use at module level or in the sketch REPL" stx)]))]))
 
 (define-syntax-rule (with-wire body ...)
   (call-with-wire (lambda () body ...)))

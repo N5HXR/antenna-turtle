@@ -78,6 +78,40 @@
       (clear-bodies)
       (delete-file path))))
 
+(test-case "STL export keeps multiple placed boards and their own foil guides"
+  (reset-model!)
+  (define path (make-temporary-file "antenna-turtle-boards~a.stl"))
+  (dynamic-wind
+    void
+    (lambda ()
+      (with-scale millimeters
+        (from-here
+          (cuboid name short size '(8 6 2) anchor bottom)
+          (move up 2)
+          (sheet rect name short-foil size '(8 2) material copper))
+        (move forward 20)
+        (cuboid name long size '(10 6 3) anchor bottom)
+        (move up 3)
+        (sheet rect name long-foil size '(10 2) material copper))
+      (for ([selection (in-list '(auto (short-foil long-foil)))]
+            [bodies (in-list '(all (short long)))])
+        (check-equal? (export-stl path #:bodies bodies #:trough-sheets selection) path)
+        (define imported (read-stl-solid path))
+        (dynamic-wind
+          void
+          (lambda ()
+            (define-values (minimum maximum) (solid-bounds imported))
+            (check-point~= minimum '(-4 -3 0))
+            (check-point~= maximum '(25 3 3))
+            (for ([x '(0 20)] [z '(1.9 2.9)])
+              (check-= (m:solid-winding-number imported (list x 0 z)) 1 1e-6)
+              (check-= (m:solid-winding-number imported (list x 1.2 z)) 0 1e-6))
+            (check-= (m:solid-winding-number imported '(10 0 1)) 0 1e-6))
+          (lambda () (m:solid-close! imported)))))
+    (lambda ()
+      (clear-bodies)
+      (delete-file path))))
+
 (test-case "STL port tapers guide a centered cut at both launch edges"
   (reset-model!)
   (define path (make-temporary-file "antenna-turtle-port-tapers~a.stl"))

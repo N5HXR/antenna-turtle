@@ -10,6 +10,7 @@
          "nec2c-dielectric.rkt"
          "lumped-component.rkt"
          "wire-lumped.rkt"
+         "solid-pixelize.rkt"
          "solid-placement.rkt")
 
 (provide
@@ -19,8 +20,12 @@
  (struct-out solid-body)
  (struct-out solid-surface-mark)
  (struct-out planar-sheet)
+ (struct-out tapered-planar-sheet)
+ short-planar-sheet?
  (struct-out lumped-port)
+ (struct-out microstrip-port)
  (struct-out lumped-component)
+ (struct-out line-termination)
  (struct-out impressed-source)
  (struct-out solid-scene)
  current-solid-scene
@@ -35,6 +40,7 @@
  add-lumped-port
  add-lumped-element
  add-electric-dipole-source
+ port-feed-center
  lumped-port-start
  lumped-port-stop
  impressed-source-start
@@ -71,9 +77,13 @@
   (name material points normal priority placement-transform mesh-edges thickness
         polygons boundaries trace-width)
   #:transparent)
+(struct tapered-planar-sheet planar-sheet (spacing) #:transparent)
+(struct short-planar-sheet planar-sheet () #:transparent)
 (struct lumped-port
   (name impedance center direction transverse-u transverse-v
         gap width depth priority placement-transform)
+  #:transparent)
+(struct microstrip-port lumped-port (reference-offset straight-length signal-sheet)
   #:transparent)
 (struct impressed-source
   (name kind center direction length amplitude placement-transform)
@@ -314,18 +324,16 @@
                   (transform-vector orientation '(0 0 1))
                   effective-priority placement effective-mesh-edges effective-thickness
                   (list world-points) (list world-points) #f))
-  (define scene (current-solid-scene))
-  (set-solid-scene-sheets!
-   scene (append (solid-scene-sheets scene) (list sheet)))
-  (notify-model-event! 'sheet-added sheet)
-  sheet)
+  (register-sheet sheet))
 
 (define (add-sheet/world-polygons name material polygons boundaries normal
                                   #:priority [priority #f]
                                   #:precedence [precedence #f]
                                   #:mesh-edges [mesh-edges 'metal]
                                   #:thickness [thickness #f]
-                                  #:trace-width [trace-width #f])
+                                  #:trace-width [trace-width #f]
+                                  #:taper-spacing [taper-spacing #f]
+                                  #:line-short? [line-short? #f])
   (define effective-name (effective-feature-name 'with-traces name 'trace))
   (validate-material 'with-traces material)
   (unless (memq (em-material-kind material) '(pec conductor conducting-sheet))
@@ -369,9 +377,29 @@
   (define sheet
     ;; `points` remains the authoritative exterior outline for compatibility;
     ;; `polygons` may be a triangulated fill for a concave trace.
-    (planar-sheet effective-name effective-material (first boundaries) normal
-                  effective-priority identity-transform mesh-edges
-                  effective-thickness polygons boundaries trace-width))
+    (let ([fields (list effective-name effective-material (first boundaries) normal
+                        effective-priority identity-transform mesh-edges
+                        effective-thickness polygons boundaries trace-width)])
+      (cond [line-short? (apply short-planar-sheet fields)]
+            [taper-spacing (apply tapered-planar-sheet (append fields (list taper-spacing)))]
+            [else (apply planar-sheet fields)])))
+  (register-sheet sheet))
+
+(define (register-sheet original)
+  (define grid (current-pixel-grid))
+  (define sheet
+    (cond
+      [grid
+       (define-values (polygons boundaries)
+         (rasterize-sheet grid (planar-sheet-normal original)
+                          (planar-sheet-boundaries original) (planar-sheet-name original)))
+       (define make-sheet (if (short-planar-sheet? original) short-planar-sheet planar-sheet))
+       (make-sheet (planar-sheet-name original) (planar-sheet-material original)
+                   (first boundaries) (planar-sheet-normal original)
+                   (planar-sheet-priority original) (planar-sheet-placement-transform original)
+                   (planar-sheet-mesh-edges original) (planar-sheet-thickness original)
+                   polygons boundaries (planar-sheet-trace-width original))]
+      [else original]))
   (define scene (current-solid-scene))
   (set-solid-scene-sheets!
    scene (append (solid-scene-sheets scene) (list sheet)))
@@ -424,7 +452,9 @@
                          #:depth [depth automatic-port-dimension]
                          #:anchor [anchor 'center]
                          #:priority [priority #f]
-                         #:precedence [precedence #f])
+                         #:precedence [precedence #f]
+                         #:placement [supplied-placement #f]
+                         #:microstrip [microstrip #f])
   (define local-direction (hash-ref direction-components direction #f))
   (unless local-direction
     (raise-argument-error
@@ -454,7 +484,8 @@
     (if requested-name
         (effective-feature-name 'add-lumped-port requested-name 'port scene)
         (fresh-port-name scene)))
-  (define placement (current-turtle-affine-transform 'add-lumped-port))
+  (define placement (or supplied-placement
+                        (current-turtle-affine-transform 'add-lumped-port)))
   (define transverse (hash-ref transverse-components direction))
   (define world-direction (transform-vector placement local-direction))
   (define center
@@ -462,14 +493,15 @@
      'add-lumped-port anchor
      (transform-point placement '(0 0 0))
      world-direction effective-gap))
+  (define fields
+    (list name impedance center world-direction
+          (transform-vector placement (first transverse))
+          (transform-vector placement (second transverse))
+          effective-gap effective-width effective-depth effective-priority placement))
   (define port
-    (lumped-port
-     name impedance
-     center world-direction
-     (transform-vector placement (first transverse))
-     (transform-vector placement (second transverse))
-     effective-gap effective-width effective-depth
-     effective-priority placement))
+    (if microstrip
+        (apply microstrip-port (append fields microstrip))
+        (apply lumped-port fields)))
   (set-solid-scene-ports!
    scene (append (solid-scene-ports scene) (list port)))
   (notify-model-event! 'port-added port)
@@ -528,6 +560,8 @@
   (notify-model-event! 'source-added source)
   source)
 
+(struct line-termination lumped-component () #:transparent)
+
 (define (add-lumped-element direction
                             #:name [requested-name #f]
                             #:resistance [resistance #f]
@@ -539,6 +573,8 @@
                             #:width width
                             #:depth depth
                             #:anchor [anchor 'center]
+                            #:placement [supplied-placement #f]
+                            #:line-termination? [line-termination? #f]
                             #:priority [priority #f]
                             #:precedence [precedence #f])
   (define local-direction (hash-ref direction-components direction #f))
@@ -564,14 +600,17 @@
     (raise-argument-error 'add-lumped-element "boolean?" caps))
   (positive-real 'add-lumped-element gap "gap")
   (positive-real 'add-lumped-element width "width")
-  (positive-real 'add-lumped-element depth "depth")
+  (if line-termination?
+      (nonnegative-real 'add-lumped-element depth "depth")
+      (positive-real 'add-lumped-element depth "depth"))
   (define scene (current-solid-scene))
   (define name
     (effective-feature-name 'add-lumped-element requested-name 'element scene))
   (define effective-priority
     (effective-precedence 'add-lumped-element priority precedence))
   (define scale-factor (current-geometry-scale))
-  (define placement (current-turtle-affine-transform 'add-lumped-element))
+  (define placement
+    (or supplied-placement (current-turtle-affine-transform 'add-lumped-element)))
   (define transverse (hash-ref transverse-components direction))
   (define world-direction (transform-vector placement local-direction))
   (define effective-gap (* scale-factor gap))
@@ -581,7 +620,7 @@
      (transform-point placement '(0 0 0))
      world-direction effective-gap))
   (define component
-    (lumped-component
+    ((if line-termination? line-termination lumped-component)
      name resistance inductance capacitance (or topology 'parallel) caps
      center world-direction
      (transform-vector placement (first transverse))
@@ -602,6 +641,12 @@
   (point3 (+ (point3-x point) (* scale (point3-x vector)))
           (+ (point3-y point) (* scale (point3-y vector)))
           (+ (point3-z point) (* scale (point3-z vector)))))
+
+(define (port-feed-center port)
+  (if (microstrip-port? port)
+      (point+scaled (lumped-port-center port) (lumped-port-transverse-u port)
+                    (- (microstrip-port-reference-offset port)))
+      (lumped-port-center port)))
 
 (define (lumped-port-start port)
   (unless (lumped-port? port)

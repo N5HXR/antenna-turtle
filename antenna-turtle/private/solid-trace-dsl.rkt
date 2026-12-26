@@ -4,7 +4,9 @@
          "solid-trace.rkt"
          (for-syntax racket/base syntax/parse))
 
-(provide with-traces)
+(provide with-traces with-microstrip with-broadside-pair with-tapered-pair
+         with-differential-pair with-coupled-lines
+         terminate-line at-line-end)
 
 (begin-for-syntax
   (define (name-expression value)
@@ -74,3 +76,47 @@
      (raise-syntax-error
       'with-traces
       "expected (with-traces WIDTH setting value ... body ...)" stx)]))
+
+(define-syntax (with-microstrip stx)
+  (syntax-parse stx
+    [(_ width:expr (~optional (~seq (~datum spacing) height:expr)
+                              #:defaults ([height #'#f])) body ...+)
+     #'(call-with-transmission-line 'microstrip (list width) #f
+                                    (lambda () body ...) #:spacing height)]))
+
+(define-syntax (with-broadside-pair stx)
+  (syntax-parse stx
+    [(_ width:expr (~optional (~seq (~datum spacing) height:expr)
+                              #:defaults ([height #'#f])) body ...+)
+     #'(call-with-transmission-line 'broadside (list width) #f
+                                    (lambda () body ...) #:spacing height)]))
+
+(define-syntax (with-tapered-pair stx)
+  (syntax-parse stx
+    [(_ bottom-start:expr top-start:expr bottom-end:expr top-end:expr
+        (~optional (~seq (~datum spacing) height:expr) #:defaults ([height #'#f]))
+        body ...+)
+     #'(call-with-transmission-line 'tapered
+                                    (list bottom-start top-start bottom-end top-end)
+                                    #f (lambda () body ...) #:spacing height)]))
+
+(define-syntax-rule (with-differential-pair width gap body ...)
+  (call-with-transmission-line 'differential (list width width) gap
+                               (lambda () body ...)))
+
+(define-syntax (with-coupled-lines stx)
+  (syntax-parse stx
+    [(_ left-width:expr right-width:expr gap:expr
+        (~optional (~seq (~datum spacing) height:expr) #:defaults ([height #'#f]))
+        body ...+)
+     #'(call-with-transmission-line 'coupled (list left-width right-width) gap
+                                    (lambda () body ...) #:spacing height)]))
+
+(define-syntax (terminate-line stx)
+  (syntax-parse stx
+    [(_ (~datum short)) #'(record-line-end! 'terminate-line 'short)]
+    [(_ (~datum z0)) #'(record-line-end! 'terminate-line 'z0)]
+    [(_ . _) (raise-syntax-error 'terminate-line "expected (terminate-line short) or (terminate-line z0)" stx)]))
+
+(define-syntax-rule (at-line-end body first-rest ...)
+  (record-line-end! 'at-line-end (lambda () body first-rest ...)))

@@ -181,20 +181,29 @@
    'trace_width_m (nullable-number (planar-sheet-trace-width sheet))))
 
 (define (lumped-port->jsexpr port)
-  (hasheq
-   'id (format "port:~a" (lumped-port-name port))
-   'name (name->json (lumped-port-name port))
-   'impedance_ohms (finite-json-number (lumped-port-impedance port))
-   'center_m (point->jsexpr (lumped-port-center port))
-   'direction (point->jsexpr (lumped-port-direction port))
-   'transverse_u (point->jsexpr (lumped-port-transverse-u port))
-   'transverse_v (point->jsexpr (lumped-port-transverse-v port))
-   'gap_m (finite-json-number (lumped-port-gap port))
-   'width_m (finite-json-number (lumped-port-width port))
-   'depth_m (finite-json-number (lumped-port-depth port))
-   'priority (or (lumped-port-priority port) 'null)
-   'placement_transform (transform->jsexpr
-                         (lumped-port-placement-transform port))))
+  (define payload
+    (hasheq
+     'id (format "port:~a" (lumped-port-name port))
+     'name (name->json (lumped-port-name port))
+     'impedance_ohms (finite-json-number (lumped-port-impedance port))
+     'center_m (point->jsexpr (lumped-port-center port))
+     'direction (point->jsexpr (lumped-port-direction port))
+     'transverse_u (point->jsexpr (lumped-port-transverse-u port))
+     'transverse_v (point->jsexpr (lumped-port-transverse-v port))
+     'gap_m (finite-json-number (lumped-port-gap port))
+     'width_m (finite-json-number (lumped-port-width port))
+     'depth_m (finite-json-number (lumped-port-depth port))
+     'priority (or (lumped-port-priority port) 'null)
+     'placement_transform (transform->jsexpr
+                           (lumped-port-placement-transform port))))
+  (if (microstrip-port? port)
+      (hash-set*
+       payload
+       'kind "microstrip"
+       'feed_center_m (point->jsexpr (port-feed-center port))
+       'reference_offset_m (finite-json-number (microstrip-port-reference-offset port))
+       'signal_sheet_id (format "sheet:~a" (microstrip-port-signal-sheet port)))
+      payload))
 
 (define (lumped-component->jsexpr component)
   (hasheq

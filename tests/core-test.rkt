@@ -11,6 +11,55 @@
 (define-runtime-path dipole-model "../examples/dipole.rkt")
 (define-runtime-path curly-infix-model "curly-infix-model.rkt")
 
+
+(module stanza-fixture racket
+  (require "../antenna-turtle/main.rkt")
+  (define fail-after-sweep (box #f))
+  (stanza run-match! #:run? #f
+    (define sweep 42)
+    (when (unbox fail-after-sweep) (error "plot failed"))
+    (define-values (pattern z0) (values (add1 sweep) sweep)))
+  (stanza run-initial! #:run? #t
+    (define loaded 'ready))
+  (define (snapshot) (list sweep pattern z0 loaded)))
+
+(test-case "stanzas defer on load and publish direct REPL evaluations"
+  (define path
+    (list 'submod
+          (resolved-module-path-name
+           (variable-reference->resolved-module-path (#%variable-reference)))
+          'stanza-fixture))
+  (dynamic-require path #f)
+  (parameterize ([current-namespace (module->namespace path)])
+    (check-equal? (eval '(snapshot)) '(#f #f #f ready))
+    (eval '(set-box! fail-after-sweep #t))
+    (check-exn #rx"plot failed" (lambda () (eval '(run-match!))))
+    (check-equal? (eval '(snapshot)) '(42 #f #f ready))
+    (eval '(set-box! fail-after-sweep #f))
+    (eval '(run-match!))
+    (check-equal? (eval '(snapshot)) '(42 43 42 ready))
+    (eval '(stanza run-match! #:run? #f
+             (define sweep 146)
+             (define pattern (add1 sweep))
+             (define z0 sweep)))
+    (check-equal? (eval '(snapshot)) '(146 147 146 ready))
+    (check-exn
+     #rx"solver failed"
+     (lambda ()
+       (eval '(stanza run-match!
+                (define sweep 999)
+                (set! sweep (add1 sweep))
+                (define pattern (error "solver failed"))
+                (define z0 sweep)))))
+    (check-equal? (eval '(snapshot)) '(1000 147 146 ready))
+    (check-exn
+     #rx"result arity mismatch"
+     (lambda ()
+       (eval '(stanza run-match!
+                (define (sweep n) (if (zero? n) 42 (sweep (sub1 n))))
+                (define-values (pattern z0) (values (sweep 2)))))))
+    (check-equal? (eval '(list (sweep 2) pattern z0)) '(42 147 146))))
+
 ;; Direction words are contextual keywords, so an ordinary lexical binding
 ;; with the same spelling must not affect turn or move.
 (define left 'this-binding-must-not-be-evaluated-by-turn-or-move)
@@ -369,6 +418,18 @@
   ;; Orientation from the body survives, while movement scale returns to 3.
   (check-equal? (vertex-point (wire-edge-end (second edges)))
                 (point3 6 3 0)))
+
+(test-case "rescale preserves physical lengths in nested scales"
+  (reset-model!)
+  (model frequency 2420)
+  (check-equal? (rescale quarter-wave) quarter-wave)
+  (with-scale millimeters
+    (check-equal? (rescale centimeter) 10)
+    (with-scale 2
+      (move forward (rescale quarter-wave))
+      (move back (rescale centimeter)))
+    (check-equal? (rescale (- centimeter)) -10))
+  (check-equal? (current-position) (point3 (- quarter-wave centimeter) 0 0)))
 
 (test-case "with-scale restores movement scale after an exception"
   (reset-model!)
