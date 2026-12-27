@@ -1977,14 +1977,16 @@ thickness follows the older, scale-relative behavior. The sheet follows the
 complete turtle frame, including arbitrary rotation.
 
 Nominal dielectric constants are `air`, `fr4`, `fr4-vhf`, `fr4-uhf`,
-`fr4-shf`, `matte-pla`, `ptfe`/`teflon`,
+`fr4-shf`, `matte-pla`, `hips`, `ptfe`/`teflon`,
 `rogers-4003c`, `rogers-4350b`, and `rogers-5880`. They provide convenient
 room-temperature permittivity and loss-tangent values. The band-named FR4
 materials use broadband ranges of 50--300, 300--3000, and 3000--10000 MHz;
 define a custom dielectric for a specific vendor datasheet or frequency.
 `matte-pla` represents the measured printed matte PLA with relative
 permittivity 2.5 and nominal loss tangent 0.011. It uses the default
-model-relative broadband range from `model-dielectric`.
+model-relative broadband range from `model-dielectric`. The `hips` preset for
+printed high-impact polystyrene uses that same range with relative permittivity
+2.4 and an assumed loss tangent of 0.005.
 
 Finite-conductivity volume bodies use `material copper metal-thickness ...`.
 Revision 1 accepts only solids whose triangulated boundary facets align with
@@ -2254,6 +2256,7 @@ open plots. Its complete contextual signature is:
           [profile simulation-profile]
           [octave path-or-#f]
           [keep-artifacts boolean]
+          [excite port-name-or-#f]
           [progress boolean]
           [quiet boolean]
           [record-radiation boolean]
@@ -2753,8 +2756,9 @@ lossless, or Debye-dispersive dielectric volume bodies, planar PEC/conducting sh
 rectilinear finite-conductivity body boundaries, and one or more derived or
 explicit lumped ports. One-port runs return an
 `openems-sweep-result`; multiport runs return an `openems-multiport-result`
-containing the complete complex S-matrix and active input impedance for every
-excitation and requested frequency. Materials that
+containing complex S-parameters and active input impedance for every recorded
+excitation and requested frequency. By default it contains the full matrix.
+Materials that
 overlap or touch through a sheet interface require distinct explicit CSXCAD
 priorities. The mesh wavelength is reduced by the largest dielectric
 `sqrt(epsilon-r * mu-r)` in the scene, including the conservative static-limit
@@ -2777,6 +2781,7 @@ permittivity of dispersive materials.
  #:wire-halo-radii 2
  #:octave #f
  #:keep-artifacts? #t
+ #:excite #f         ; or a port name for a single drive
  #:progress? #t
  #:quiet? #f
  #:record-radiation? #t
@@ -2835,7 +2840,17 @@ align with global X, Y, and Z. An unaligned multiport frame is an error naming
 the offending port. The initial implementation also requires a common
 reference impedance so voltage-wave ratios are unambiguous. Each port is
 excited in an independent FDTD run while all other ports remain present,
-unexcited, and terminated in that reference impedance.
+unexcited, and terminated in that reference impedance. To iterate on a
+two-port model with one drive, use `#:excite 'p1` with `openems-sweep`
+or the contextual `excite 'p1` setting:
+
+```racket
+(simulate engine openems sweep '(1200 4800) profile draft excite 'p1)
+```
+
+This retains both physical ports and records only the driven column
+(`S11` and `S21` for the first port). Omit the setting for a full sweep.
+An `.s2p` export requires both measured columns.
 
 The mesh settings are deliberately explicit numerical controls, not promises
 of cross-backend equivalence. `#:cells-per-wavelength` controls the global

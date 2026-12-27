@@ -811,6 +811,33 @@
   (check-= (lumped-component-gap differential-load) 0.001 1e-12)
   (check-= (lumped-component-depth differential-load) 0 1e-12))
 
+(test-case "a concave planar sheet fills the copper without bridging a slot"
+  (reset-model!)
+  (define outline '((-5 -3) (-1 -3) (-1 1) (1 1) (1 -3) (5 -3) (5 3) (-5 3)))
+  (define (cross a b x y)
+    (- (* (- (point3-x b) (point3-x a)) (- y (point3-y a)))
+       (* (- (point3-y b) (point3-y a)) (- x (point3-x a)))))
+  (for ([points (in-list (list outline (reverse outline)))])
+    (define ground
+      (with-scale millimeters
+        (sheet name (gensym) material copper points points)))
+    (define fill (planar-sheet-polygons ground))
+    (check-equal? (map length fill) '(3 3 3 3 3 3))
+    (check-equal? (map length (planar-sheet-boundaries ground)) '(8))
+    (check-=
+     (for/sum ([triangle (in-list fill)])
+       (match-define (list a b c) triangle)
+       (/ (abs (cross a b (point3-x c) (point3-y c))) 2))
+     52e-6 1e-12)
+    (define (covered? x y)
+      (for/or ([triangle (in-list fill)])
+        (match-define (list a b c) triangle)
+        (define sides (list (cross a b x y) (cross b c x y) (cross c a x y)))
+        (or (andmap (lambda (v) (>= v 0)) sides)
+            (andmap (lambda (v) (<= v 0)) sides))))
+    (check-false (covered? 0 -0.001))
+    (check-true (covered? 0 0.002))))
+
 (test-case "pixelize shares a fixed raster grid across sheets and retains openings"
   (reset-model!)
   (with-scale millimeters

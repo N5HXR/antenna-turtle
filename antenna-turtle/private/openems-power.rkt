@@ -48,19 +48,26 @@
 
 (define (resolve-excitation who result requested)
   (define ports (result-ports result))
+  (define manifest (openems-run-info-manifest (result-run result)))
+  (define indices
+    (hash-ref manifest 'excitation_port_indices
+              (lambda () (range 1 (add1 (length ports))))))
+  (define driven-ports
+    (for/list ([index (in-list indices)])
+      (list-ref ports (sub1 index))))
   (define selected
     (if requested
-        (for/first ([port (in-list ports)]
+        (for/first ([port (in-list driven-ports)]
                     #:when
                     (equal? (format "~a" (openems-result-port-name port))
                             (format "~a" requested)))
           port)
-        (first ports)))
+        (first driven-ports)))
   (unless selected
     (raise-arguments-error
      who "unknown excitation port"
      "excitation" requested
-     "available ports" (map openems-result-port-name ports)))
+     "available ports" (map openems-result-port-name driven-ports)))
   (values selected (add1 (index-of ports selected))))
 
 (define (numeric-csv path expected-fields who)

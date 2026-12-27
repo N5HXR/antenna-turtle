@@ -13,7 +13,8 @@
          racket/runtime-path
          racket/string
          racket/system
-         "openems.rkt")
+         "openems.rkt"
+         "planar-polygon.rkt")
 
 (provide write-openems-html-report)
 
@@ -102,23 +103,19 @@
       (write-bytes (real->floating-point-bytes coordinate 4 #f) out)))
   (get-output-bytes out))
 
-(define (sheet-position-bytes points local-to-solver solver-to-user)
-  ;; The first report milestone uses the authored boundary as a triangle fan.
-  ;; The production schema will consume the already-triangulated sheet export.
-  (define transformed
-    (for/list ([point (in-list points)])
-      (transform-point
-       solver-to-user
-       (transform-point local-to-solver (list (first point) (second point) 0)))))
+(define (sheet-position-bytes polygons local-to-solver solver-to-user)
   (define out (open-output-bytes))
-  (when (>= (length transformed) 3)
-    (for ([index (in-range 1 (sub1 (length transformed)))])
-      (for ([point (in-list
-                    (list (first transformed)
-                          (list-ref transformed index)
-                          (list-ref transformed (add1 index))))])
-        (for ([coordinate (in-list point)])
-          (write-bytes (real->floating-point-bytes coordinate 4 #f) out)))))
+  (for ([polygon (in-list polygons)])
+    (define transformed
+      (for/list ([point (in-list polygon)])
+        (transform-point
+         solver-to-user
+         (transform-point local-to-solver (list (first point) (second point) 0)))))
+    ;; The exported fill polygons are convex, so each can use a fan.
+    (for ([b (in-list (rest transformed))] [c (in-list (cddr transformed))])
+      (for* ([point (in-list (list (first transformed) b c))]
+             [coordinate (in-list point)])
+        (write-bytes (real->floating-point-bytes coordinate 4 #f) out))))
   (get-output-bytes out))
 
 (define (material-kind geometry)
@@ -151,7 +148,14 @@
                (stl-position-bytes (build-path root filename) solver-to-user))]
          [(string=? representation "planar-polygon")
           (sheet-position-bytes
-           (hash-ref geometry 'points_2d '())
+           (hash-ref geometry 'polygons_2d
+                     (lambda ()
+                       (define outline (hash-ref geometry 'points_2d '()))
+                       (if (< (length outline) 3)
+                           '()
+                           (map (lambda (polygon) (map vector->list polygon))
+                                (polygon-fills 'write-html-report
+                                               (map list->vector outline))))))
            (hash-ref geometry 'local_to_solver_transform)
            solver-to-user)]
          [else #f]))

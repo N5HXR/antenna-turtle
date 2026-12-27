@@ -868,6 +868,9 @@
             'null)
         'points_2d (map (lambda (point) (map exact->inexact point))
                         (exported-sheet-points-2d sheet))
+        'polygons_2d
+        (for/list ([polygon (in-list (exported-sheet-polygons-2d sheet))])
+          (map (lambda (point) (map exact->inexact point)) polygon))
         'polygon_count (length (exported-sheet-polygons-2d sheet))
         'local_to_solver_transform (matrix->lists (exported-sheet-transform sheet))
         'minimum (map exact->inexact (exported-sheet-minimum sheet))
@@ -2002,7 +2005,7 @@
      (apply max (axis-values geometry geometry-maximum axis)))))
 
 (define (write-octave-driver directory bodies sheets sheet-boxes ports port-priorities sources
-                             components component-priorities
+                             excitation-indices components component-priorities
                              start-mhz stop-mhz steps
                              critical-x critical-y critical-z max-resolution
                              required-x required-y required-z
@@ -2013,8 +2016,7 @@
                              capture-excitation-index dry-run?)
   (define path (build-path directory "run-openems.m"))
   (define port-count (length ports))
-  (define source-count (length sources))
-  (define excitation-count (if (positive? source-count) source-count port-count))
+  (define excitation-count (length excitation-indices))
   (define budget-frequency-hz (* (model-frequency) 1e6))
   (define lossy-dielectric?
     (for/or ([body (in-list bodies)])
@@ -2092,13 +2094,14 @@
       (line "end")
       (line "freq = linspace(f_start, f_stop, ~a);" steps)
       (line "all_s = [];")
-      (for ([active-index (in-range 1 (add1 excitation-count))])
+      (for ([active-index (in-list excitation-indices)]
+            [ordinal (in-naturals 1)])
         (define simulation-name
-          (if (= excitation-count 1)
-              "simulation"
-              (format "simulation/excitation-~a" active-index)))
+          (if (> port-count 1)
+              (format "simulation/excitation-~a" active-index)
+              "simulation"))
         (line "fprintf('Antenna Turtle excitation ~a of ~a\\n');"
-              active-index excitation-count)
+              ordinal excitation-count)
         (line "FDTD = InitFDTD('NrTS', max_timesteps, 'EndCriteria', end_criteria);")
         (line "FDTD = SetGaussExcite(FDTD, f0, fc);")
         (line "FDTD = SetBoundaryCond(FDTD, {'PML_8' 'PML_8' 'PML_8' 'PML_8' 'PML_8' 'PML_8'});")
@@ -2106,7 +2109,7 @@
         (line "CSX = DefineRectGrid(CSX, unit, mesh);")
         (line "Sim_Path = '~a';" simulation-name)
         (line "Sim_XML = 'model.xml';")
-        (when (> excitation-count 1) (line "mkdir(Sim_Path);"))
+        (when (> port-count 1) (line "mkdir(Sim_Path);"))
         (for ([body (in-list bodies)] [index (in-naturals 1)])
           (define property (format "body_~a" index))
           (define material (exported-body-material body))
@@ -2443,7 +2446,7 @@
                 port-index port-index (number-string (lumped-port-impedance port))))
         (when (and capture-excitation-index
                    (= active-index capture-excitation-index))
-          (if (positive? source-count)
+          (if (pair? sources)
               ;; There is no incident power wave for an impressed field
               ;; source. Preserve its authored amplitude and phase.
               (line "capture_scale = 1;")
@@ -2611,6 +2614,10 @@
      (make-rectangular real-value imaginary-value)
      db)))
 
+(define (recorded-port-indices manifest port-count)
+  (hash-ref manifest 'excitation_port_indices
+            (lambda () (range 1 (add1 port-count)))))
+
 (define (openems-load-artifacts directory)
   (unless (path-string? directory)
     (raise-argument-error 'openems-load-artifacts "path-string?" directory))
@@ -2704,9 +2711,9 @@
          run result-ports
          (parse-openems-s-parameter-results
           (build-path simulation-directory "s-parameters.csv") names)
-         (for/hash ([name (in-list names)] [index (in-naturals 1)])
+         (for/hash ([index (in-list (recorded-port-indices manifest (length names)))])
            (values
-            name
+            (list-ref names (sub1 index))
             (parse-openems-port-results
              (build-path simulation-directory
                          (format "excitation-~a" index)
@@ -2759,7 +2766,7 @@
          (define name (format "~a" (openems-result-port-name port)))
          (map (lambda (sample) (convert name sample))
               (hash-ref (openems-multiport-result-input-samples result)
-                        (openems-result-port-name port))))))]))
+                        (openems-result-port-name port) '())))))]))
 
 (define (matrix-rotate transform vector)
   (for/vector ([row (in-list transform)])
@@ -2981,6 +2988,10 @@
           (openems-sweep-result-reference-impedance result)))]))
   (define source-name
     (and source-driven? (openems-source-result-source-name result)))
+  (define manifest (openems-run-info-manifest run))
+  (define driven-ports
+    (for/list ([index (in-list (recorded-port-indices manifest (length result-ports)))])
+      (list-ref result-ports (sub1 index))))
   (define excitation-port
     (cond
       [source-driven?
@@ -2993,7 +3004,7 @@
           "available source" source-name))
        #f]
       [requested-excitation
-        (or (for/first ([port (in-list result-ports)]
+        (or (for/first ([port (in-list driven-ports)]
                         #:when
                         (equal? (format "~a" (openems-result-port-name port))
                                 (format "~a" requested-excitation)))
@@ -3002,9 +3013,9 @@
              'openems-radiation-grid
              "unknown excitation port"
              "excitation" requested-excitation
-             "available ports" (map openems-result-port-name result-ports)))
+             "available ports" (map openems-result-port-name driven-ports)))
        ]
-      [else (first result-ports)]))
+      [else (first driven-ports)]))
   (define excitation-index
     (if source-driven? 1 (add1 (index-of result-ports excitation-port))))
   (define artifacts (openems-run-info-artifacts run))
@@ -3012,7 +3023,6 @@
                (directory-exists? (openems-artifacts-directory artifacts)))
     (raise-user-error 'openems-radiation-grid
                       "the OpenEMS field artifacts have been released"))
-  (define manifest (openems-run-info-manifest run))
   (define nf2ff-capability (hash-ref manifest 'nf2ff #f))
   (when (and (hash? nf2ff-capability)
              (not (hash-ref nf2ff-capability 'enabled #t)))
@@ -3312,6 +3322,7 @@
                        #:wire-halo-radii [wire-halo-radii 2]
                        #:octave [requested-octave #f]
                        #:keep-artifacts? [keep? #t]
+                       #:excite [requested-port #f]
                        #:progress? [progress? #t]
                        #:quiet? [quiet? #f]
                        #:record-radiation? [record-radiation? #t]
@@ -3342,6 +3353,7 @@
         #:wire-halo-radii wire-halo-radii
         #:octave requested-octave
         #:keep-artifacts? keep?
+        #:excite requested-port
         #:progress? progress?
         #:record-radiation? record-radiation?
         #:field-capture capture
@@ -3375,6 +3387,7 @@
                        #:wire-halo-radii [wire-halo-radii 2]
                        #:octave [requested-octave #f]
                        #:keep-artifacts? [keep? #t]
+                       #:excite [requested-port #f]
                        #:progress? [progress? #t]
                        #:record-radiation? [record-radiation? #t]
                        #:field-capture [capture #f]
@@ -3456,15 +3469,35 @@
     (raise-user-error
      'openems-sweep
      "the experimental backend currently supports exactly one impressed source"))
+  (unless (or (not requested-port) (symbol? requested-port) (string? requested-port))
+    (raise-argument-error 'openems-sweep "(or/c #f symbol? string?)" requested-port))
+  (define port-names (map lumped-port-name user-ports))
+  (define driven-port-indices
+    (cond
+      [requested-port
+       (define matches
+         (indexes-of (map (lambda (name) (format "~a" name)) port-names)
+                     (format "~a" requested-port)))
+       (unless (= (length matches) 1)
+         (raise-arguments-error 'openems-sweep
+                                "#:excite must name exactly one model port"
+                                "requested port" requested-port
+                                "available ports" port-names))
+       (list (add1 (first matches)))]
+      [else (range 1 (add1 (length user-ports)))]))
+  (define excitation-indices
+    (if (pair? user-sources) '(1) driven-port-indices))
+  (define excitation-names
+    (if (pair? user-sources)
+        (map impressed-source-name user-sources)
+        (for/list ([index (in-list driven-port-indices)])
+          (list-ref port-names (sub1 index)))))
   ;; One-port models retain automatic convenience alignment. Multiport models
   ;; deliberately preserve user coordinates and must already be grid-aligned.
   (define transform (simulation-transform user-ports))
+  (define capture-ordinal (capture-excitation-index capture excitation-names))
   (define capture-excitation
-    (capture-excitation-index
-     capture
-     (if (pair? user-sources)
-         (map impressed-source-name user-sources)
-         (map lumped-port-name user-ports))))
+    (and capture-ordinal (list-ref excitation-indices (sub1 capture-ordinal))))
   (define capture-constraints
     (if capture
         (map (lambda (slice)
@@ -3724,7 +3757,7 @@
     (append (mesh-constraint-axis-values mesh-constraints axis)
             (microstrip-mesh-axis-values ports axis)))
   (write-octave-driver directory bodies sheets sheet-boxes ports port-priorities sources
-                       components component-priorities
+                       excitation-indices components component-priorities
                        start-mhz stop-mhz steps
                        critical-x critical-y critical-z max-resolution
                        (required-axis-values 0)
@@ -3789,6 +3822,7 @@
                (or (wire-solid-derivation-radius wire-derivation) 'null))
          'null)
      'port_count (length ports)
+     'excitation_port_indices driven-port-indices
      'source_count (length sources)
      'sources
      (for/list ([source (in-list sources)] [index (in-naturals 1)])
@@ -3949,7 +3983,7 @@
   (define multiport? (> (length ports) 1))
   (define primary-simulation-directory
     (if multiport?
-        (build-path simulation-directory "excitation-1")
+        (build-path simulation-directory (format "excitation-~a" (first excitation-indices)))
         simulation-directory))
   (define mesh-available?
     (and (file-exists? (build-path simulation-directory "mesh-x.csv"))
@@ -3959,12 +3993,8 @@
     (read-openems-statistics
      (build-path primary-simulation-directory "openEMS_stats.txt")
      maximum-timesteps))
-  (define excitation-names
-    (if source-driven?
-        (map impressed-source-name sources)
-        (map lumped-port-name ports)))
   (define excitation-statistics
-    (for/list ([name (in-list excitation-names)] [index (in-naturals 1)])
+    (for/list ([name (in-list excitation-names)] [index (in-list excitation-indices)])
       (define excitation-directory
         (if multiport?
             (build-path simulation-directory (format "excitation-~a" index))
@@ -4144,7 +4174,7 @@
            (define s-parameter-path
              (build-path simulation-directory "s-parameters.csv"))
            (define input-result-paths
-             (for/list ([index (in-range 1 (add1 (length ports)))])
+             (for/list ([index (in-list driven-port-indices)])
                (build-path
                 (if multiport?
                     (build-path simulation-directory
@@ -4171,7 +4201,7 @@
                             (lumped-port-impedance port)))
                          ports)
                     (parse-openems-s-parameter-results s-parameter-path names)
-                    (for/hash ([name (in-list names)]
+                    (for/hash ([name (in-list excitation-names)]
                                [path (in-list input-result-paths)])
                       (values name (parse-openems-port-results path)))))
                  (openems-sweep-result

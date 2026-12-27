@@ -1096,24 +1096,22 @@
   (define samples
     (openems-accessor
      's-parameter-series 'openems-multiport-result-s-parameters result))
+  (define by-pair (make-hash))
+  (for ([sample (in-list samples)])
+    (define pair
+      (list (openems-accessor
+             's-parameter-series 'openems-s-parameter-sample-input-port sample)
+            (openems-accessor
+             's-parameter-series 'openems-s-parameter-sample-output-port sample)))
+    (hash-update! by-pair pair (lambda (previous) (cons sample previous)) '()))
   (define pairs
     (for*/list ([input (in-list ports)] [output (in-list ports)])
       (list input output)))
-  (for/list ([pair (in-list pairs)] [series-index (in-naturals)])
+  (for/list ([pair (in-list pairs)] [series-index (in-naturals)]
+             #:when (hash-has-key? by-pair pair))
     (define input (first pair))
     (define output (second pair))
-    (define matching
-      (filter
-       (lambda (sample)
-         (and (equal?
-               input
-               (openems-accessor
-                's-parameter-series 'openems-s-parameter-sample-input-port sample))
-              (equal?
-               output
-               (openems-accessor
-                's-parameter-series 'openems-s-parameter-sample-output-port sample))))
-       samples))
+    (define matching (reverse (hash-ref by-pair pair)))
     (define output-index (add1 (index-of ports output)))
     (define input-index (add1 (index-of ports input)))
     (define label

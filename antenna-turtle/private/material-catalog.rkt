@@ -3,7 +3,7 @@
 (require "material.rkt")
 
 (provide silver copper gold aluminum brass steel
-         air fr4 fr4-vhf fr4-uhf fr4-shf matte-pla ptfe teflon
+         air fr4 fr4-vhf fr4-uhf fr4-shf matte-pla hips ptfe teflon
          rogers-4003c rogers-4350b rogers-5880)
 
 ;; Nominal room-temperature bulk conductivities in S/m. Steel deliberately
@@ -36,6 +36,10 @@
   (model-dielectric
    (dielectric #:name 'matte-pla #:relative-permittivity 2.5
                #:loss-tangent 0.011)))
+(define hips
+  (model-dielectric
+   (dielectric #:name 'hips #:relative-permittivity 2.4
+               #:loss-tangent 0.005)))
 (define ptfe
   (dielectric #:name 'ptfe #:relative-permittivity 2.1 #:loss-tangent 0.0002))
 (define teflon ptfe)

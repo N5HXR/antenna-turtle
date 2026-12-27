@@ -1444,12 +1444,14 @@ normal geometry dimension in the active scale. Conductive sheets default to
 planes are intentional. Traces also inherit the normal conductor precedence.
 
 Nominal substrate constants are `air`, `fr4`, `fr4-vhf`, `fr4-uhf`, `fr4-shf`,
-`ptfe` (also `teflon`),
+`matte-pla`, `hips`, `ptfe` (also `teflon`),
 `rogers-4003c`, `rogers-4350b`, and `rogers-5880`. Their permittivity and loss
 tangent are convenient room-temperature starting points; use a custom
 `dielectric` when a particular laminate datasheet or frequency calls for other
 values. The three band-named FR4 choices cover 50--300, 300--3000, and
-3000--10000 MHz respectively.
+3000--10000 MHz respectively. The printed HIPS preset uses relative
+permittivity 2.4 and an assumed loss tangent of 0.005 with a model-relative
+broadband fit.
 
 Rectilinear finite-conductivity bodies additionally require
 `metal-thickness`. Their boundary facets must remain aligned with the Yee grid;

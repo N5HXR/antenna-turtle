@@ -13,6 +13,7 @@
 (define (run-openems-simulation start-mhz stop-mhz profile
                                 #:octave [octave #f]
                                 #:keep-artifacts? [keep-artifacts? #t]
+                                #:excite [excite #f]
                                 #:progress? [progress? #t]
                                 #:quiet? [quiet? #f]
                                 #:record-radiation? [record-radiation? #t]
@@ -44,6 +45,7 @@
    (simulation-profile-wire-halo-radii profile)
    #:octave octave
    #:keep-artifacts? keep-artifacts?
+   #:excite excite
    #:progress? progress?
    #:quiet? quiet?
    #:record-radiation? record-radiation?
@@ -97,13 +99,13 @@
          'simulate "expected a contextual setting name" stx key-stx))
       (define key (syntax-e key-stx))
       (unless (memq key
-                    '(engine sweep profile octave keep-artifacts progress quiet
+                    '(engine sweep profile octave keep-artifacts excite progress quiet
                              record-radiation record-fields dry-run timeout))
        (raise-syntax-error
          'simulate
          (string-append
           "expected engine, sweep, profile, octave, keep-artifacts, "
-          "progress, quiet, record-radiation, record-fields, dry-run, or timeout setting")
+          "excite, progress, quiet, record-radiation, record-fields, dry-run, or timeout setting")
          stx key-stx))
       (when (hash-has-key? result key)
         (raise-syntax-error
@@ -138,6 +140,7 @@
           #,@(optional-keyword settings 'octave #'#:octave)
           #,@(optional-keyword
               settings 'keep-artifacts #'#:keep-artifacts?)
+          #,@(optional-keyword settings 'excite #'#:excite)
           #,@(optional-keyword settings 'progress #'#:progress?)
           #,@(optional-keyword settings 'quiet #'#:quiet?)
           #,@(optional-keyword

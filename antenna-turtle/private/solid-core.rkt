@@ -11,7 +11,8 @@
          "lumped-component.rkt"
          "wire-lumped.rkt"
          "solid-pixelize.rkt"
-         "solid-placement.rkt")
+         "solid-placement.rkt"
+         "planar-polygon.rkt")
 
 (provide
  (all-from-out "material.rkt")
@@ -315,15 +316,19 @@
              effective-thickness)
         (struct-copy em-material material [thickness effective-thickness])
         material))
-  (define world-points
-    (for/list ([point (in-list points)])
-      (define xy (point-values 'add-sheet point 2))
-      (transform-point placement (list (first xy) (second xy) 0))))
+  (define local-points
+    (map (lambda (point) (list->vector (point-values 'add-sheet point 2))) points))
+  (define (world-point point)
+    (transform-point placement (list (vector-ref point 0) (vector-ref point 1) 0)))
+  (define world-points (map world-point local-points))
+  (define fill
+    (for/list ([polygon (in-list (polygon-fills 'sheet local-points))])
+      (map world-point polygon)))
   (define sheet
     (planar-sheet effective-name effective-material world-points
                   (transform-vector orientation '(0 0 1))
                   effective-priority placement effective-mesh-edges effective-thickness
-                  (list world-points) (list world-points) #f))
+                  fill (list world-points) #f))
   (register-sheet sheet))
 
 (define (add-sheet/world-polygons name material polygons boundaries normal

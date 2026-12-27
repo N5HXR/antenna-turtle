@@ -883,6 +883,79 @@
   (m:solid-close! block)
   (clear-bodies))
 
+(test-case "OpenEMS one-drive sweep keeps both ports and reloads only the measured column"
+  (reset-model!)
+  (model frequency 915 impedance 50)
+  (with-scale millimeters
+    (pcb-stack copper matte-pla size '(60 25 1.6))
+    (with-microstrip 4.6 spacing 1.6
+      (port name p1)
+      (move forward 60)
+      (port name p2)))
+  (define mock-octave (make-temporary-file "mock-octave-one-drive~a"))
+  (dynamic-wind
+    (lambda ()
+      (call-with-output-file mock-octave
+        #:exists 'truncate/replace
+        (lambda (out)
+          (displayln "#!/bin/sh" out)
+          (displayln "set -eu" out)
+          (displayln "if grep -q \"Sim_Path = 'simulation/excitation-2'\" run-openems.m; then index=2; else index=1; fi" out)
+          (displayln "mkdir -p \"simulation/excitation-$index\"" out)
+          (displayln "printf '900000000,0.1,0,55,0,-20\\n' > \"simulation/excitation-$index/port-results.csv\"" out)
+          (displayln "printf '900000000,1,%s,0.1,0,-20\\n900000000,2,%s,0.8,0,-1.9382\\n' \"$index\" \"$index\" > simulation/s-parameters.csv" out)))
+      (file-or-directory-permissions mock-octave #o755))
+    (lambda ()
+      (for ([name '(p1 p2)] [index '(1 2)])
+        (define result
+          (simulate engine openems sweep '(850 950) excite name
+                    octave mock-octave progress #f quiet #t))
+        (dynamic-wind
+          void
+          (lambda ()
+            (define run (openems-multiport-result-run result))
+            (define artifacts (openems-run-info-artifacts run))
+            (define driver (file->string (openems-artifacts-driver-path artifacts)))
+            (define manifest (openems-run-info-manifest run))
+            (check-equal? (hash-ref manifest 'excitation_port_indices) (list index))
+            (check-equal? (hash-ref manifest 'excitation_count) 1)
+            (check-equal? (length (regexp-match* #rx"RunOpenEMS" driver)) 1)
+            (check-regexp-match #rx"excitation 1 of 1" driver)
+            (for ([port-index '(1 2)])
+              (check-regexp-match
+               (regexp (format "port[{]~a[}].*'ExcitePort', ~a"
+                               port-index (if (= index port-index) "true" "false")))
+               driver))
+            (check-equal? (map openems-result-port-name
+                               (openems-multiport-result-ports result))
+                          '(p1 p2))
+            (define samples (openems-multiport-result-s-parameters result))
+            (check-equal? (map openems-s-parameter-sample-input-port samples)
+                          (list name name))
+            (check-equal? (map openems-s-parameter-sample-output-port samples)
+                          '(p1 p2))
+            (check-equal? (hash-keys (openems-multiport-result-input-samples result))
+                          (list name))
+            (check-equal? (length (s-parameter-magnitude-renderers result)) 2)
+            (check-equal? (length (s-parameter-phase-renderers result)) 2)
+            (check-equal? (length (network-sweep-samples
+                                   (openems-sweep->network-sweep result)))
+                          1)
+            (check-exn #rx"incomplete two-port matrix"
+                       (lambda () (write-s2p (open-output-string) result)))
+            (define loaded
+              (openems-load-artifacts (openems-artifacts-directory artifacts)))
+            (check-equal? (map openems-s-parameter-sample-input-port
+                               (openems-multiport-result-s-parameters loaded))
+                          (make-list 2 (symbol->string name)))
+            (check-equal? (hash-keys (openems-multiport-result-input-samples loaded))
+                          (list (symbol->string name)))
+            (openems-close! loaded))
+          (lambda () (openems-close! result)))))
+    (lambda ()
+      (delete-file mock-octave)
+      (clear-bodies))))
+
 (test-case "OpenEMS applies 1/3--2/3 refinement to selected metal sheet edges"
   (reset-model!)
   (model frequency 915 impedance 50)

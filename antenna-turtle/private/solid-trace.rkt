@@ -4,7 +4,8 @@
          racket/math
          "core.rkt"
          "solid-core.rkt"
-         "solid-primitives.rkt")
+         "solid-primitives.rkt"
+         "planar-polygon.rkt")
 
 (provide call-with-traces call-with-transmission-line add-transmission-line-port
          record-line-end!)
@@ -182,21 +183,6 @@
    (append* (map reverse (reverse right-joins)))
    (list (p+ (first points) (p* (left-normal first-direction) (- half-width))))))
 
-;; Triangulate a simple (possibly concave) filled polygon for consumers that
-;; cannot directly fill concave faces.  The boundary remains ONE polygon.
-;; This is ear clipping, not a convex hull or a triangle fan.
-(define (signed-area2 points)
-  (for/sum ([a (in-list points)]
-            [b (in-list (append (rest points) (list (first points))))])
-    (cross2 a b)))
-
-(define (point-in-triangle? p a b c winding)
-  ;; Include edges: a candidate ear is invalid if another polygon vertex
-  ;; lies inside or on the ear (except the ear's own three vertices).
-  (and (>= (* winding (orientation a b p)) (- tolerance))
-       (>= (* winding (orientation b c p)) (- tolerance))
-       (>= (* winding (orientation c a p)) (- tolerance))))
-
 (define (triangulate-outline outline)
   (define points (remove-consecutive-duplicates outline))
   (define ring
@@ -204,46 +190,7 @@
              (near-p2? (first points) (last points)))
         (drop-right points 1)
         points))
-  (when (< (length ring) 3)
-    (error 'with-traces "trace outline has fewer than three vertices"))
-  (define area2 (signed-area2 ring))
-  (when (near-number? area2 0)
-    (error 'with-traces "trace outline has zero signed area"))
-  (define winding (if (positive? area2) 1 -1))
-  (let loop ([remaining ring] [triangles '()] [attempts 0])
-    (define n (length remaining))
-    (cond
-      [(= n 3) (reverse (cons remaining triangles))]
-      [(> attempts (* (length ring) (length ring)))
-       (error 'with-traces
-              "could not triangulate the trace outline; check for self-intersecting offsets or overly wide traces")]
-      [else
-       (define vertices (list->vector remaining))
-       (define ear-index
-         (for/first ([i (in-range n)]
-                     #:when
-                     (let* ([a (vector-ref vertices (modulo (sub1 i) n))]
-                            [b (vector-ref vertices i)]
-                            [c (vector-ref vertices (modulo (add1 i) n))])
-                       (and (> (* winding (orientation a b c)) tolerance)
-                            (for/and ([j (in-range n)]
-                                      #:unless (or (= j i)
-                                                   (= j (modulo (sub1 i) n))
-                                                   (= j (modulo (add1 i) n))))
-                              (not (point-in-triangle?
-                                    (vector-ref vertices j) a b c winding))))))
-           i))
-       (unless ear-index
-         (error 'with-traces
-                "could not find an ear; trace outline may self-intersect"))
-       (define a (vector-ref vertices (modulo (sub1 ear-index) n)))
-       (define b (vector-ref vertices ear-index))
-       (define c (vector-ref vertices (modulo (add1 ear-index) n)))
-       (loop (for/list ([v (in-list remaining)] [i (in-naturals)]
-                        #:unless (= i ear-index))
-               v)
-             (cons (list a b c) triangles)
-             (add1 attempts))])))
+  (polygon-fills 'with-traces ring #:tolerance tolerance #:triangulate? #t))
 
 (define (closed-geometry points directions half-width join miter-limit)
   (define count (length points))

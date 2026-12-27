@@ -177,7 +177,7 @@
     "gap" "depth" "path" "join" "miter-limit" "spacing"
     "amplitude" "phase"
     "resistance" "inductance" "capacitance" "topology" "caps"
-    "engine" "sweep" "profile" "octave" "keep-artifacts" "progress"
+    "engine" "sweep" "profile" "octave" "keep-artifacts" "excite" "progress"
     "record-radiation" "record-fields" "dry-run" "timeout" "quiet"))
 
 ;; Settings of the wire-network DSL.  As with the solid settings, these are
@@ -205,7 +205,7 @@
 
 (defconst antenna-turtle--solid-values
   '("pec" "silver" "copper" "gold" "aluminum" "brass" "steel"
-    "air" "fr4" "matte-pla" "ptfe" "teflon"
+    "air" "fr4" "matte-pla" "hips" "ptfe" "teflon"
     "rogers-4003c" "rogers-4350b" "rogers-5880"
     "rect" "exact" "metal" "local" "world" "xy" "xz" "yz"
     "origin" "top" "bottom" "front" "start" "center" "end"
