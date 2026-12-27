@@ -18,12 +18,14 @@
          "nec2c.rkt"
          "network.rkt"
          "openems-material.rkt"
+         "openems-ssh.rkt"
          "polarization.rkt"
          "solid-core.rkt"
          "wire-solid.rkt")
 
 (provide
  octave-executable
+ openems-use-ssh-alias
  (struct-out openems-artifacts)
  (struct-out openems-run-info)
  (struct-out openems-port-sample)
@@ -180,6 +182,15 @@
   (unless (file-exists? complete)
     (raise-user-error 'openems "Octave executable does not exist: ~a" complete))
   complete)
+
+(define (resolve-job-octave destination requested [saved #f])
+  (cond
+    [destination
+     (when requested
+       (raise-arguments-error 'openems "#:octave is local-only with openems-use-ssh-alias"
+                              "SSH destination" destination "#:octave" requested))
+     (string->path "octave")]
+    [else (resolve-octave (or requested saved))]))
 
 (define (point->list point)
   (list (point3-x point) (point3-y point) (point3-z point)))
@@ -3106,12 +3117,15 @@
             (write-nf2ff-driver directory simulation-relative-path
                                 (* frequency 1e6)
                                 theta-values phi-values suffix))
+          (define destination (openems-use-ssh-alias))
           (define octave
-            (resolve-octave
-             (or requested-octave (openems-run-info-octave-executable run))))
+            (resolve-job-octave
+             destination requested-octave
+             (and (not (hash-ref (hash-ref manifest 'solver (hash)) 'ssh_destination #f))
+                  (openems-run-info-octave-executable run))))
           (define-values (status timed-out? cancelled? elapsed)
-            (run-command
-             octave
+            (run-octave-command
+             destination octave
              (list "--quiet" "--no-gui"
                    (path->string (file-name-from-path driver)))
              directory stdout-path stderr-path timeout))
@@ -3205,7 +3219,8 @@
          (regexp-match? #px"^Time for [0-9]+ iterations" line))))
 
 (define (run-command executable arguments directory stdout-path stderr-path timeout
-                     [progress #f])
+                     [progress #f] #:stdin-path [stdin-path #f]
+                     #:monitor? [monitor? #t] #:close-progress? [close-progress? #t])
   (define started (current-inexact-milliseconds))
   (define environment
     (environment-variables-copy (current-environment-variables)))
@@ -3222,12 +3237,16 @@
               ;; Octave launches OpenEMS as a child. A dedicated process group
               ;; lets cancellation, timeout, and Ctrl-C terminate the complete
               ;; solver tree instead of merely killing the Octave parent.
+              (define (launch input)
+                (apply subprocess stdout input stderr 'new executable arguments))
               (define-values (process _stdout stdin _stderr)
-                (apply subprocess stdout #f stderr 'new executable arguments))
-              (close-output-port stdin)
+                (if stdin-path
+                    (call-with-input-file stdin-path launch #:mode 'binary)
+                    (launch #f)))
+              (when stdin (close-output-port stdin))
               (define stop-monitor? (box #f))
               (define monitor
-                (and progress
+                (and progress monitor?
                      (thread
                       (lambda ()
                         (let loop ([previous-line #f] [finishing? #f])
@@ -3253,7 +3272,7 @@
               (define (finish-progress!)
                 (set-box! stop-monitor? #t)
                 (when monitor (thread-wait monitor))
-                (when progress ((hash-ref progress 'close))))
+                (when (and progress close-progress?) ((hash-ref progress 'close))))
               (define process-event
                 (handle-evt process (lambda (_process) 'completed)))
               (define cancel-event
@@ -3286,6 +3305,13 @@
           timed-out?
           cancelled?
           (- (current-inexact-milliseconds) started)))
+
+(define (run-octave-command destination octave arguments directory stdout-path stderr-path
+                            timeout [progress #f])
+  (if destination
+      (run-openems-over-ssh destination arguments directory stdout-path stderr-path
+                            timeout progress run-command)
+      (run-command octave arguments directory stdout-path stderr-path timeout progress)))
 
 (define (artifact-sizes directory)
   (for/list ([path (in-directory directory)] #:when (file-exists? path))
@@ -3513,7 +3539,8 @@
       (lambda (source) (source-mesh-constraints source transform))
       user-sources)
      capture-constraints))
-  (define octave (resolve-octave requested-octave))
+  (define destination (openems-use-ssh-alias))
+  (define octave (resolve-job-octave destination requested-octave))
   (define directory
     (make-temporary-file "antenna-turtle-openems~a" 'directory))
   (printf "OpenEMS artifacts: ~a\n" directory)
@@ -3964,6 +3991,7 @@
               "unavailable for dispersive dielectric; included in remainder"]
              [else "zero"]))
      'solver (hash 'octave_executable (path->string octave)
+                   'ssh_destination destination
                    'driver "run-openems.m"
                    'excitation_center_hz 0.0
                    'excitation_bandwidth_hz (* (exact->inexact stop-mhz) 1e6)
@@ -3975,8 +4003,8 @@
          (make-progress-window (model-title) maximum-timesteps end-criteria
                                directory)))
   (define-values (status timed-out? cancelled? elapsed)
-    (run-command octave '("--quiet" "--no-gui" "run-openems.m")
-                 directory stdout-path stderr-path timeout progress))
+    (run-octave-command destination octave '("--quiet" "--no-gui" "run-openems.m")
+                        directory stdout-path stderr-path timeout progress))
   (define stdout (file->string stdout-path))
   (define stderr (file->string stderr-path))
   (define source-driven? (pair? sources))

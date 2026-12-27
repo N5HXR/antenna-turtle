@@ -2915,6 +2915,41 @@ Reconstructs an `openems-sweep-result` or `openems-multiport-result` from a
 retained OpenEMS artifact directory. It reads the reproducibility manifest and
 saved network CSV files; it does not run OpenEMS or Octave.
 
+Use `openems-use-ssh-alias` to run OpenEMS on a Linux host configured in
+OpenSSH. The setting applies to `openems-sweep`, `(simulate engine openems …)`,
+mesh dry runs, and any new NF2FF calculation by `openems-radiation-grid`.
+
+```racket
+(parameterize ([openems-use-ssh-alias "atlantis"])
+  (define result (openems-sweep 850 950 #:steps 21))
+  (openems-radiation-grid result #:frequency 915))
+```
+
+First confirm that `ssh -o BatchMode=yes atlantis command -v octave` works.
+The host needs `octave` on the noninteractive SSH PATH, the OpenEMS and CSXCAD
+Octave interfaces, and the Linux utilities `tar`, `mktemp`, `setsid`, and
+`flock`. Configure `OPENEMS_ROOT` on the host if its installation needs it.
+The client needs OpenSSH and the usual Racket geometry dependencies. It can
+use the remote backend without local Octave. Host-key verification follows
+the normal OpenSSH configuration. Set `(openems-use-ssh-alias #f)` to use
+local execution. `#:octave` and `octave-executable` configure local Octave.
+
+A job uploads a tar bundle, runs in a private temporary directory, streams
+solver output to the local progress window and logs, and downloads the
+artifacts to the usual local directory. The progress window also reports
+upload and download phases. Cancellation and solver timeout attempt to stop
+the remote process group through a second SSH connection. A connection
+failure can prevent remote cleanup. A failed download reports the remote
+directory for manual recovery. A retained result can be loaded locally, and
+another NF2FF calculation uses the SSH alias in effect for that call.
+
+For a host acceptance check, run a small patch sweep, watch its progress
+window, and check the local solver logs and downloaded port data. Request a
+new radiation cut using the same alias. Start a longer sweep, cancel it during
+the solve, and confirm the job and its temporary directory are gone from the
+remote host. Compare the short sweep with a local run using the same OpenEMS
+version and mesh settings if both installations are available.
+
 ```racket
 (define recovered
   (openems-load-artifacts
